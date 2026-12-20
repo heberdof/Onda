@@ -1,0 +1,28 @@
+# Onda: a music and video player. This folder builds alone: it has its own set of packages and
+# its own lock, and depends on nothing outside it.
+[workspace]
+resolver = "3"
+members = ["crates/koema-onda", "crates/onda-exclusivo"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+gtk4 = { version = "0.11.5", features = ["v4_22"] }
+glib = "0.22.11"
+gio = "0.22.11"
+gettext-rs = { version = "0.8.0", features = ["gettext-system"] }
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.2"
+gstreamer = "0.25.4"
+gstreamer-audio = "0.25.4"
+gstreamer-video = "0.25.4"
+gstreamer-app = "0.25.2"
+# The element that hands the video to GTK 4, linked into the program: the system needs no
+# package for it.
+gst-plugin-gtk4 = { version = "0.15.2", features = ["dmabuf", "waylandegl"] }
+alsa = "0.12.2"
+tempfile = "3.27.0"

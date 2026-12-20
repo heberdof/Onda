@@ -1,0 +1,269 @@
+/* Onda carries its own copy of the look of KoemaOS windows: the base of the Koema settings
+ * panel's sheet (title bar, window controls, side bar, buttons, sliders, tooltips). Written to stand
+ * alone; the palette names are defined above it from the scheme in force. */
+
+.koema-onda {
+  background: @koema_background;
+  color: @koema_text;
+  font-family: Inter, sans-serif;
+  font-size: 14px;
+}
+
+/* the window's one title bar, in the palette, as tall as the title bar the KoemaOS compositor draws on other windows */
+.koema-onda headerbar {
+  min-height: 32px;
+  /* none: the close button ends at the window's edge, as in the compositor's own bar, and GTK's own space
+   * at the left puts the title where the compositor puts its */
+  padding: 0;
+  background: @koema_background;
+  color: @koema_text;
+  border-bottom: 1px solid @koema_border;
+  box-shadow: none;
+}
+
+.koema-onda headerbar .title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* the window controls as the KoemaOS compositor draws them: buttons of 46 x 32, square and flat,
+ * that light up when the pointer is on them, with icons of lines 1 px thick in a square of 10; the
+ * close one red, its cross white. The colours are the compositor's (@koema_button_*, @koema_close_*,
+ * from its Frame). GTK's own icon goes and the icon is drawn here. */
+.koema-onda headerbar windowcontrols {
+  margin: 0;
+  border-spacing: 0;
+}
+
+.koema-onda headerbar windowcontrols > button {
+  min-width: 46px;
+  min-height: 32px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+  color: @koema_text;
+}
+
+/* GTK's theme pads the last one at the right, which would take it off the window's edge */
+.koema-onda headerbar windowcontrols.end > button:last-child {
+  padding: 0;
+}
+
+.koema-onda headerbar:backdrop windowcontrols > button {
+  color: @koema_dimmed;
+}
+
+.koema-onda headerbar windowcontrols > button:hover {
+  background-color: @koema_button_hover;
+}
+
+.koema-onda headerbar windowcontrols > button:active {
+  background-color: @koema_button_pressed;
+}
+
+.koema-onda headerbar windowcontrols > button.close:hover {
+  background-color: @koema_close_hover;
+  color: @koema_close_icon;
+}
+
+.koema-onda headerbar windowcontrols > button.close:active {
+  background-color: @koema_close_pressed;
+  color: @koema_close_icon;
+}
+
+.koema-onda headerbar windowcontrols > button > image {
+  /* GTK's own icon is kept out of sight, the icons are drawn on the button */
+  opacity: 0;
+  -gtk-icon-size: 1px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+/* The icons: lines of 1 px in a square of 10 at 18, 11 of the button, as the compositor draws them.
+ * One layer for each line, a stripe of the colour of the button; background-position is
+ * the line's place and background-size its length. Each rule also names the hovered and the
+ * pressed button: the rule for every button clears the image in those states. */
+.koema-onda headerbar windowcontrols > button.minimize,
+.koema-onda headerbar windowcontrols > button.minimize:hover,
+.koema-onda headerbar windowcontrols > button.minimize:active,
+.koema-onda headerbar windowcontrols > button.maximize,
+.koema-onda headerbar windowcontrols > button.maximize:hover,
+.koema-onda headerbar windowcontrols > button.maximize:active,
+.koema-onda headerbar windowcontrols > button.close,
+.koema-onda headerbar windowcontrols > button.close:hover,
+.koema-onda headerbar windowcontrols > button.close:active {
+  background-repeat: no-repeat;
+}
+
+/* minimise: a line of 10 */
+.koema-onda headerbar windowcontrols > button.minimize,
+.koema-onda headerbar windowcontrols > button.minimize:hover,
+.koema-onda headerbar windowcontrols > button.minimize:active {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-size: 10px 1px;
+  background-position: 18px 15px;
+}
+
+/* maximise: a square of 10 */
+.koema-onda headerbar windowcontrols > button.maximize,
+.koema-onda headerbar windowcontrols > button.maximize:hover,
+.koema-onda headerbar windowcontrols > button.maximize:active {
+  background-image:
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor);
+  background-size: 10px 1px, 10px 1px, 1px 10px, 1px 10px;
+  background-position: 18px 11px, 18px 20px, 18px 11px, 27px 11px;
+}
+
+/* restore, when the window is maximised: a square of 8 and the corner of another behind it */
+.koema-onda.maximized headerbar windowcontrols > button.maximize,
+.koema-onda.maximized headerbar windowcontrols > button.maximize:hover,
+.koema-onda.maximized headerbar windowcontrols > button.maximize:active {
+  background-image:
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor);
+  background-size: 8px 1px, 8px 1px, 1px 8px, 1px 8px, 1px 3px, 8px 1px, 1px 8px, 3px 1px;
+  background-position: 18px 13px, 18px 20px, 18px 13px, 25px 13px, 20px 11px, 20px 11px, 27px 11px,
+    25px 18px;
+}
+
+/* close: two diagonals across the square, as gradients that are a line of 1 px along its corners */
+.koema-onda headerbar windowcontrols > button.close,
+.koema-onda headerbar windowcontrols > button.close:hover,
+.koema-onda headerbar windowcontrols > button.close:active {
+  background-image:
+    linear-gradient(to bottom right, transparent 6.07px, currentColor 7.07px, transparent 8.07px),
+    linear-gradient(to bottom left, transparent 6.07px, currentColor 7.07px, transparent 8.07px);
+  background-size: 10px 10px, 10px 10px;
+  background-position: 18px 11px, 18px 11px;
+}
+
+/* the sidebar: a fixed width that fits the longest name, the search, the pages in groups */
+.koema-onda .sidebar {
+  background: mix(@koema_background, @koema_text, 0.04);
+  padding: 12px 8px 8px;
+  /* 264 with the padding, which min-width leaves outside */
+  min-width: 248px;
+}
+
+.koema-onda .sidebar.narrow {
+  min-width: 0;
+}
+
+.koema-onda .sidebar searchentry {
+  margin: 0 4px 8px;
+}
+
+.koema-onda .sidebar-pages {
+  background: none;
+  color: inherit;
+}
+
+.koema-onda .sidebar-pages row {
+  padding: 3px 12px;
+  margin: 1px 4px;
+  min-height: 20px;
+  border-radius: 8px;
+  color: inherit;
+  transition: background 83ms cubic-bezier(0, 0, 0, 1);
+}
+
+.koema-onda .sidebar-pages row:hover {
+  background: alpha(@koema_text, 0.06);
+}
+
+/* the page shown: a soft fill and a bar of the accent at the left */
+.koema-onda .sidebar-pages row:selected {
+  background-color: alpha(@koema_text, 0.09);
+  background-image: linear-gradient(@koema_accent, @koema_accent);
+  background-repeat: no-repeat;
+  background-size: 3px 16px;
+  background-position: 0 50%;
+  color: @koema_text;
+}
+
+.koema-onda .sidebar-pages row:focus-visible {
+  outline-offset: -2px;
+}
+
+.koema-onda .sidebar-group {
+  padding: 12px 16px 4px;
+  color: @koema_dimmed;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.koema-onda .content > searchentry {
+  margin: 12px 32px 0;
+}
+
+/* a card: the identity's corner and its card shadow */
+.koema-onda .card {
+  padding: 16px;
+  border-radius: 8px;
+  border: 1px solid @koema_border;
+  background: @koema_card;
+  /* the identity's card shadow: 0 2px 4px at 10% of the night blue */
+  box-shadow: 0 2px 4px rgba(11, 30, 54, 0.10);
+}
+
+/* the controls, one look for each kind on every page */
+.koema-onda button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid @koema_border;
+  background: alpha(@koema_text, 0.04);
+  background-image: none;
+  box-shadow: none;
+  color: @koema_text;
+}
+
+.koema-onda button:hover {
+  background: alpha(@koema_text, 0.09);
+}
+
+.koema-onda button.flat {
+  background: none;
+  border-color: transparent;
+}
+
+.koema-onda button.flat:hover {
+  background: alpha(@koema_text, 0.09);
+}
+
+.koema-onda button,
+.koema-onda dropdown > button,
+.koema-onda colorbutton > button {
+  border-radius: 4px;
+}
+
+.koema-onda dropdown {
+  min-width: 168px;
+}
+
+/* the tooltips, as the KoemaOS shell's, in this palette: the
+ * background opaque, a line of 1 px, corners of 8, the card's shadow, text of 12 px. A tooltip is
+ * a surface of its own, outside the window's class, so this rule does not start at it; the margin
+ * is the shadow's room, which would be cut off in a rectangle without it */
+tooltip {
+  margin: 6px;
+  border: 1px solid @koema_border;
+  border-radius: 8px;
+  background: @koema_background;
+  color: @koema_text;
+  box-shadow: 0 2px 4px rgba(11, 30, 54, 0.10);
+  font-family: Inter, sans-serif;
+  font-size: 12px;
+}
+
+tooltip label {
+  color: inherit;
+}
+

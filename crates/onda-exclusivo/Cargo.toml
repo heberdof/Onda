@@ -1,0 +1,18 @@
+[package]
+name = "onda-exclusivo"
+description = "Onda's exclusive mode: the decoded sound written to the sound device as it is"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gstreamer.workspace = true
+gstreamer-app.workspace = true
+gstreamer-audio = { workspace = true, features = ["v1_16"] }
+alsa.workspace = true
+gio.workspace = true
+glib.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,182 @@
+//! What a file or folder given to Onda turns into: the files that can be sound or video, in a stable order,
+//! and what was left out and why. Onda only reads; it never writes to the person's files or folders.
+
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// Extensions of the sound files Onda tries (the formats of the request, and the common ones
+/// GStreamer decodes beside them).
+pub const SOUND: &[&str] = &[
+    "flac", "wav", "wave", "mp3", "ogg", "oga", "opus", "m4a", "mp4a", "aac", "alac", "aif", "aiff", "wv",
+    "ape", "wma", "mka", "mpc", "tta", "caf", "weba",
+];
+
+/// Video files: they enter the Fila as music does, and the probe tells whether there is a picture in them.
+pub const VIDEO: &[&str] = &[
+    "mp4", "m4v", "mkv", "webm", "avi", "mov", "mpg", "mpeg", "ogv", "wmv", "ts",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// Not a sound file (a picture, a text, a cue sheet).
+    NotSound,
+    /// The file or folder cannot be read.
+    Unreadable(String),
+    /// It does not exist.
+    Missing,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Scan {
+    pub files: Vec<PathBuf>,
+    pub left_out: Vec<(PathBuf, Why)>,
+}
+
+/// Whether the name says the file is a video (the probe has the last word, once it has read it).
+pub fn is_video(path: &Path) -> bool {
+    let ext = extension(path);
+    VIDEO.contains(&ext.as_str()) && !SOUND.contains(&ext.as_str())
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn sort_key(path: &Path) -> (String, PathBuf) {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    (name, path.to_owned())
+}
+
+/// The files in `paths`, a folder read recursively (its entries by name, without regard to case,
+/// folders and files together), the paths given in the order given.
+///
+/// A file named by the person is always tried, even with an extension Onda does not know:
+/// GStreamer says if it plays. Inside a folder only the known sound and video extensions are taken,
+/// and the rest is counted as left out.
+pub fn scan(paths: &[PathBuf]) -> Scan {
+    let mut found = Scan::default();
+    let mut seen = HashSet::new();
+    for path in paths {
+        match fs::metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                found.left_out.push((path.clone(), Why::Missing))
+            }
+            Err(error) => found
+                .left_out
+                .push((path.clone(), Why::Unreadable(error.to_string()))),
+            Ok(meta) if meta.is_dir() => walk(path, &mut found, &mut seen),
+            Ok(_) => found.files.push(path.clone()),
+        }
+    }
+    found
+}
+
+fn walk(dir: &Path, found: &mut Scan, seen: &mut HashSet<PathBuf>) {
+    // a link back up the tree is read once
+    let Ok(real) = fs::canonicalize(dir) else {
+        found.left_out.push((dir.to_owned(), Why::Missing));
+        return;
+    };
+    if !seen.insert(real) {
+        return;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            found
+                .left_out
+                .push((dir.to_owned(), Why::Unreadable(error.to_string())));
+            return;
+        }
+    };
+    let mut entries: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort_by_key(|path| sort_key(path));
+    for entry in entries {
+        let hidden = entry
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with('.'));
+        if hidden {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&entry) else { continue };
+        if meta.is_dir() {
+            walk(&entry, found, seen);
+        } else {
+            let ext = extension(&entry);
+            if SOUND.contains(&ext.as_str()) || VIDEO.contains(&ext.as_str()) {
+                found.files.push(entry);
+            } else {
+                found.left_out.push((entry, Why::NotSound));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn touch(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"x").unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_read_whole_in_a_stable_order_and_what_is_not_sound_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in [
+            "B/02.flac",
+            "B/01.mp3",
+            "a/x.ogg",
+            "a/cover.jpg",
+            "c.opus",
+            "clip.mkv",
+            ".hidden/z.flac",
+        ] {
+            touch(&root.join(name));
+        }
+        let first = scan(&[root.to_owned()]);
+        let names: Vec<_> = first
+            .files
+            .iter()
+            .map(|file| file.strip_prefix(root).unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a/x.ogg", "B/01.mp3", "B/02.flac", "c.opus", "clip.mkv"]);
+        assert_eq!(first.left_out.len(), 1);
+        assert!(
+            first
+                .left_out
+                .contains(&(root.join("a/cover.jpg"), Why::NotSound))
+        );
+        assert_eq!(scan(&[root.to_owned()]), first, "the same order every time");
+    }
+
+    #[test]
+    fn what_is_not_there_is_said_and_a_file_given_by_name_is_tried() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(&dir.path().join("song.weird"));
+        let found = scan(&[dir.path().join("song.weird"), dir.path().join("nothing.flac")]);
+        assert_eq!(found.files, [dir.path().join("song.weird")]);
+        assert_eq!(found.left_out, [(dir.path().join("nothing.flac"), Why::Missing)]);
+    }
+
+    #[test]
+    fn a_folder_that_links_back_up_is_read_once() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(&dir.path().join("a/one.flac"));
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("a/loop")).unwrap();
+        assert_eq!(scan(&[dir.path().to_owned()]).files.len(), 1);
+    }
+}

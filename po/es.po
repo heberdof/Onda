@@ -1,0 +1,450 @@
+# Onda: Spanish words. The words in the code are in Brazilian Portuguese; this file translates them.
+msgid ""
+msgstr ""
+"Project-Id-Version: koema-onda\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "não é som"
+msgstr "no es sonido"
+
+msgid "não existe"
+msgstr "no existe"
+
+msgid "não foi possível ler ({})"
+msgstr "no se pudo leer ({})"
+
+msgid "\ne mais {}."
+msgstr "\ny {} más."
+
+msgid "Voltar"
+msgstr "Volver"
+
+msgid "Posição na faixa"
+msgstr "Posición en la pista"
+
+msgid "Reproduzindo agora"
+msgstr "Reproduciendo ahora"
+
+msgid "Abrir Reproduzindo agora"
+msgstr "Abrir Reproduciendo ahora"
+
+msgid "Faixa anterior"
+msgstr "Pista anterior"
+
+msgid "Tocar"
+msgstr "Reproducir"
+
+msgid "Próxima faixa"
+msgstr "Pista siguiente"
+
+msgid "Modo exclusivo"
+msgstr "Modo exclusivo"
+
+
+msgid "Modo compartilhado"
+msgstr "Modo compartido"
+
+msgid "Modo compartilhado: o som passa pela mistura do sistema."
+msgstr "Modo compartido: el sonido pasa por la mezcla del sistema."
+
+msgid "Volume do Onda"
+msgstr "Volumen de Onda"
+
+msgid "Volume do aparelho"
+msgstr "Volumen del dispositivo"
+
+msgid "Pausar"
+msgstr "Pausar"
+
+msgid "Nada tocando"
+msgstr "Nada sonando"
+
+msgid "Fila"
+msgstr "Cola"
+
+msgid "Abrir arquivos…"
+msgstr "Abrir archivos…"
+
+msgid "Abrir pasta…"
+msgstr "Abrir carpeta…"
+
+msgid "Limpar"
+msgstr "Vaciar"
+
+msgid "Fechar a mensagem"
+msgstr "Cerrar el mensaje"
+
+msgid "A Fila está vazia"
+msgstr "La cola está vacía"
+
+msgid "Abra arquivos de música ou uma pasta, ou solte-os aqui."
+msgstr "Abre archivos de música o una carpeta, o suéltalos aquí."
+
+msgid "{} · {} min"
+msgstr "{} · {} min"
+
+msgid "Não toca: {}"
+msgstr "No se reproduce: {}"
+
+msgid "Recolher ou abrir a barra lateral"
+msgstr "Plegar o abrir la barra lateral"
+
+msgid "Abrir pasta"
+msgstr "Abrir carpeta"
+
+msgid "Abrir arquivos"
+msgstr "Abrir archivos"
+
+msgid "{} arquivo ficou de fora:"
+msgid_plural "{} arquivos ficaram de fora:"
+msgstr[0] "{} archivo quedó fuera:"
+msgstr[1] "{} archivos quedaron fuera:"
+
+msgid "{} faixa"
+msgid_plural "{} faixas"
+msgstr[0] "{} pista"
+msgstr[1] "{} pistas"
+
+msgid "Tocando um vídeo"
+msgstr "Reproduciendo un vídeo"
+
+msgid "Posição no vídeo"
+msgstr "Posición en el vídeo"
+
+msgid "Tela cheia"
+msgstr "Pantalla completa"
+
+msgid "Sair da tela cheia"
+msgstr "Salir de la pantalla completa"
+
+msgid "Falhou nesta faixa"
+msgstr "Falló en esta pista"
+
+msgid "Bit a bit"
+msgstr "Bit a bit"
+
+msgid "Direto"
+msgstr "Directo"
+
+msgid "O aparelho ficou sem som: não foi bit a bit"
+msgstr "El dispositivo se quedó sin sonido: no fue bit a bit"
+
+msgid "{} · no aparelho {}"
+msgstr "{} · en el dispositivo {}"
+
+msgid "DSD nativo"
+msgstr "DSD nativo"
+
+msgid "DoP"
+msgstr "DoP"
+
+msgid "O aparelho ficou sem som nesta faixa: ela não chegou ao aparelho do jeito que está no arquivo."
+msgstr "El dispositivo se quedó sin sonido en esta pista: no llegó al dispositivo tal como está en el archivo."
+
+msgid "Bit a bit: cada amostra chega ao aparelho com o valor que tem no arquivo."
+msgstr "Bit a bit: cada muestra llega al dispositivo con el valor que tiene en el archivo."
+
+msgid "Direto: o som decodificado vai ao aparelho sem mistura nem ajuste; o arquivo tem perdas, então não há original para igualar."
+msgstr "Directo: el sonido decodificado va al dispositivo sin mezcla ni ajuste; el archivo tiene pérdidas, así que no hay original que igualar."
+
+msgid ","
+msgstr ","
+
+msgid "DSD{}"
+msgstr "DSD{}"
+
+
+msgid "{} bits · {} kHz"
+msgstr "{} bits · {} kHz"
+
+msgid "{} kHz"
+msgstr "{} kHz"
+
+msgid "o arquivo é de {} kHz e o aparelho aceita até {} kHz"
+msgstr "el archivo es de {} kHz y el dispositivo acepta hasta {} kHz"
+
+msgid "o arquivo é de {} kHz e o aparelho não aceita essa taxa"
+msgstr "el archivo es de {} kHz y el dispositivo no acepta esa frecuencia"
+
+msgid "o arquivo tem {} canais e o aparelho aceita até {}"
+msgstr "el archivo tiene {} canales y el dispositivo acepta hasta {}"
+
+msgid "o arquivo tem {} canais e o aparelho não aceita essa quantidade"
+msgstr "el archivo tiene {} canales y el dispositivo no acepta esa cantidad"
+
+msgid "o arquivo tem {} bits e o aparelho aceita até {} bits"
+msgstr "el archivo tiene {} bits y el dispositivo acepta hasta {} bits"
+
+msgid "o aparelho não aceita o formato do arquivo sem mudar as amostras"
+msgstr "el dispositivo no acepta el formato del archivo sin cambiar las muestras"
+
+msgid "o arquivo é DSD e o aparelho não o recebe nativamente nem como DoP"
+msgstr "el archivo es DSD y el dispositivo no lo recibe ni de forma nativa ni como DoP"
+
+msgid "O aparelho está em uso por outro programa, que não quis soltá-lo. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
+msgstr "Otro programa está usando el dispositivo y no quiso soltarlo. No se reprodujo nada. Desactive el modo exclusivo para reproducir por la mezcla del sistema."
+
+msgid "O programa que está com o aparelho não respondeu ao pedido para soltá-lo. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
+msgstr "El programa que tiene el dispositivo no respondió a la petición de soltarlo. No se reprodujo nada. Desactive el modo exclusivo para reproducir por la mezcla del sistema."
+
+msgid "Não foi possível pedir o aparelho ao servidor de som. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
+msgstr "No se pudo pedir el dispositivo al servidor de sonido. No se reprodujo nada. Desactive el modo exclusivo para reproducir por la mezcla del sistema."
+
+msgid "Não foi possível abrir o aparelho. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
+msgstr "No se pudo abrir el dispositivo. No se reprodujo nada. Desactive el modo exclusivo para reproducir por la mezcla del sistema."
+
+msgid "O aparelho foi perdido. A música está em pausa: toque de novo para recomeçar a faixa ou desligue o modo exclusivo."
+msgstr "Se perdió el dispositivo. La música está en pausa: reproduzca de nuevo para reiniciar la pista, o desactive el modo exclusivo."
+
+msgid "O som do modo exclusivo parou por um erro do programa. A música está em pausa: toque de novo para recomeçar a faixa ou desligue o modo exclusivo."
+msgstr "El sonido del modo exclusivo se detuvo por un error del programa. La música está en pausa: reproduzca de nuevo para reiniciar la pista, o desactive el modo exclusivo."
+
+msgid "Não toca no modo exclusivo: {} ({}). A Fila segue para a próxima."
+msgstr "No se reproduce en el modo exclusivo: {} ({}). La Cola sigue con la siguiente."
+
+msgid "Outro programa pediu o aparelho e ele foi devolvido. A música está em pausa: toque de novo para recomeçar a faixa."
+msgstr "Otro programa pidió el dispositivo y se devolvió. La música está en pausa: reproduzca de nuevo para reiniciar la pista."
+
+msgid "Outro programa tomou o aparelho. A música está em pausa: toque de novo para recomeçar a faixa."
+msgstr "Otro programa tomó el dispositivo. La música está en pausa: reproduzca de nuevo para reiniciar la pista."
+
+msgid "Pedindo o aparelho"
+msgstr "Pidiendo el dispositivo"
+
+msgid "O aparelho ainda não é do Onda: ele é pedido quando a música toca. Escolha o modo compartilhado para voltar."
+msgstr "El dispositivo aún no es de Onda: se pide cuando suena la música. Elija el modo compartido para volver."
+
+msgid "No modo exclusivo o volume do Onda não vale: o nível é o do próprio aparelho."
+msgstr "En el modo exclusivo el volumen de Onda no vale: el nivel es el del propio dispositivo."
+
+msgid "Este aparelho não tem um controle de volume que o Onda possa mexer: o nível é o do próprio aparelho."
+msgstr "Este dispositivo no tiene un control de volumen que Onda pueda mover: el nivel es el del propio dispositivo."
+
+msgid "Não toca no modo exclusivo: {}"
+msgstr "No se reproduce en el modo exclusivo: {}"
+
+msgid "Antes de começar"
+msgstr "Antes de empezar"
+
+msgid "O som vai sair no volume do próprio aparelho"
+msgstr "El sonido saldrá con el volumen del propio dispositivo"
+
+msgid "No modo exclusivo, o som vai direto para o aparelho, sem passar pelo volume do sistema. Se o aparelho tiver controle de volume, a barra do Onda passa a mexer nele; se não tiver, vale o volume que estiver no próprio aparelho. Confira o volume antes de continuar: alto demais, o som pode sair muito forte nos fones ou nas caixas."
+msgstr "En el modo exclusivo, el sonido va directo al dispositivo, sin pasar por el volumen del sistema. Si el dispositivo tiene control de volumen, la barra de Onda pasa a moverlo; si no lo tiene, vale el volumen que tenga el propio dispositivo. Revisa el volumen antes de continuar: demasiado alto, el sonido puede salir muy fuerte en los auriculares o en los altavoces."
+
+msgid "Cancelar"
+msgstr "Cancelar"
+
+msgid "Continuar"
+msgstr "Continuar"
+
+msgid "Não toca: {}. {}"
+msgstr "No se reproduce: {}. {}"
+
+msgid "Não toca: {}. {} A Fila segue para a próxima."
+msgstr "No se reproduce: {}. {} La cola sigue con la siguiente."
+
+msgid "Detalhe técnico: {}"
+msgstr "Detalle técnico: {}"
+
+msgid "não é um arquivo de som nem de vídeo"
+msgstr "no es un archivo de sonido ni de video"
+
+msgid "este computador não sabe tocar o formato {}"
+msgstr "este equipo no sabe reproducir el formato {}"
+
+msgid "este computador não sabe tocar o formato deste arquivo"
+msgstr "este equipo no sabe reproducir el formato de este archivo"
+
+msgid "não foi possível ler o arquivo"
+msgstr "no se pudo leer el archivo"
+
+msgid "o arquivo está danificado ou incompleto"
+msgstr "el archivo está dañado o incompleto"
+
+msgid "não foi possível abrir o arquivo"
+msgstr "no se pudo abrir el archivo"
+
+msgid "A caixa de escolher arquivos não abriu. Arraste os arquivos para a janela."
+msgstr "El selector de archivos no se abrió. Arrastre los archivos a la ventana."
+
+msgid "{} item não está neste computador e ficou de fora."
+msgid_plural "{} itens não estão neste computador e ficaram de fora."
+msgstr[0] "{} elemento no está en este equipo y quedó fuera."
+msgstr[1] "{} elementos no están en este equipo y quedaron fuera."
+
+msgid "Fila vazia."
+msgstr "Cola vacía."
+
+msgid "Fila, {}."
+msgstr "Cola, {}."
+
+msgid "Tocando agora: faixa {}, {}."
+msgstr "Sonando ahora: pista {}, {}."
+
+msgid "Em pausa: faixa {}, {}."
+msgstr "En pausa: pista {}, {}."
+
+msgid "tocando agora"
+msgstr "sonando ahora"
+
+msgid "em pausa"
+msgstr "en pausa"
+
+msgid "{} de {}"
+msgstr "{} de {}"
+
+msgid "Configurações"
+msgstr "Configuración"
+
+msgid "Som"
+msgstr "Sonido"
+
+msgid "Aparelho do modo exclusivo"
+msgstr "Dispositivo del modo exclusivo"
+
+msgid "Este aparelho aceita DoP"
+msgstr "Este dispositivo acepta DoP"
+
+msgid "{}. Ligue só se souber que ele entende DoP: um aparelho que não entende toca o DSD como ruído. Desligado, os arquivos DSD vão pelo modo compartilhado."
+msgstr "{}. Actívalo solo si sabes que entiende DoP: un dispositivo que no lo entiende reproduce el DSD como ruido. Desactivado, los archivos DSD van por el modo compartido."
+
+msgid "Escolha um aparelho acima para decidir sobre o DoP."
+msgstr "Elige un dispositivo arriba para decidir sobre el DoP."
+
+msgid "O Onda não achou nenhum aparelho de som para o modo exclusivo. Ligue um aparelho e abra esta página de novo."
+msgstr "Onda no encontró ningún dispositivo de sonido para el modo exclusivo. Conecta un dispositivo y abre esta página de nuevo."
+
+msgid "Não encontrado agora"
+msgstr "No se encuentra ahora"
+
+msgid "USB"
+msgstr "USB"
+
+msgid "até {} bits · {} kHz"
+msgstr "hasta {} bits · {} kHz"
+
+msgid "até {} bits"
+msgstr "hasta {} bits"
+
+msgid "até {} kHz"
+msgstr "hasta {} kHz"
+
+msgid "O modo exclusivo está ligado: a escolha ficou gravada e vale quando ele for ligado de novo. Até lá o Onda toca em {}."
+msgstr "El modo exclusivo está activado: la elección quedó guardada y vale cuando se vuelva a activar. Hasta entonces Onda suena en {}."
+
+msgid "O arquivo de configurações do Onda tem um erro e não foi mexido. Corrija ou apague o arquivo onda/config.toml e escolha de novo."
+msgstr "El archivo de configuración de Onda tiene un error y no se tocó. Corrige o borra el archivo onda/config.toml y elige de nuevo."
+
+msgid "O Onda não sabe onde guardar as configurações. Nada mudou."
+msgstr "Onda no sabe dónde guardar la configuración. No cambió nada."
+
+msgid "Não foi possível gravar a escolha ({}). Nada mudou."
+msgstr "No se pudo guardar la elección ({}). No cambió nada."
+
+msgid "Não sobrou nenhuma faixa que o aparelho aceite. O aparelho foi devolvido."
+msgstr "No quedó ninguna pista que el dispositivo acepte. Se devolvió el dispositivo."
+
+msgid "{} · {}"
+msgstr "{} · {}"
+
+msgid "até {} bits · {} kHz · {}"
+msgstr "hasta {} bits · {} kHz · {}"
+
+msgid "o aparelho não disse o que aceita"
+msgstr "el dispositivo no dijo qué acepta"
+
+msgid "Faixas que o aparelho não aceita"
+msgstr "Pistas que el dispositivo no acepta"
+
+msgid "A primeira tem"
+msgstr "La primera tiene"
+
+msgid "O aparelho aceita"
+msgstr "El dispositivo acepta"
+
+msgid "No modo exclusivo o Onda não converte nada sozinho. As faixas estão marcadas na Fila; a primeira é esta:"
+msgstr "En el modo exclusivo Onda no convierte nada por sí solo. Las pistas están marcadas en la Cola; la primera es esta:"
+
+msgid "Pelo modo compartilhado, o sinal do modo exclusivo apaga em cada uma delas e o som passa pela mistura do sistema."
+msgstr "Por el modo compartido, la señal del modo exclusivo se apaga en cada una de ellas y el sonido pasa por la mezcla del sistema."
+
+msgid "Esta resposta vale só para esta Fila."
+msgstr "Esta respuesta vale solo para esta Cola."
+
+msgid "Pular estas"
+msgstr "Saltar estas"
+
+msgid "Tocar estas pelo modo compartilhado"
+msgstr "Reproducir estas por el modo compartido"
+
+msgid "Pergunta: o que fazer com as faixas que o aparelho não aceita"
+msgstr "Pregunta: qué hacer con las pistas que el dispositivo no acepta"
+
+msgid "{} canal"
+msgid_plural "{} canais"
+msgstr[0] "{} canal"
+msgstr[1] "{} canales"
+
+msgid "O aparelho não aceita {} faixa desta Fila no modo exclusivo"
+msgid_plural "O aparelho não aceita {} faixas desta Fila no modo exclusivo"
+msgstr[0] "El dispositivo no acepta {} pista de esta Cola en el modo exclusivo"
+msgstr[1] "El dispositivo no acepta {} pistas de esta Cola en el modo exclusivo"
+
+msgid "Aleatório: desligado"
+msgstr "Aleatorio: desactivado"
+
+msgid "Aleatório: ligado"
+msgstr "Aleatorio: activado"
+
+msgid "Avançar 10 segundos"
+msgstr "Avanzar 10 segundos"
+
+msgid "Voltar 10 segundos"
+msgstr "Retroceder 10 segundos"
+
+msgid "Janela pequena"
+msgstr "Ventana pequeña"
+
+msgid "Voltar à janela grande"
+msgstr "Volver a la ventana grande"
+
+msgid "Modo do som: {}, sinal: {}."
+msgstr "Modo del sonido: {}, señal: {}."
+
+msgid "Modo do som: {}."
+msgstr "Modo del sonido: {}."
+
+msgid "O vídeo toca sempre pelo modo compartilhado."
+msgstr "El vídeo siempre suena por el modo compartido."
+
+msgid "O som passa pela mistura do sistema, com o volume do Onda."
+msgstr "El sonido pasa por la mezcla del sistema, con el volumen de Onda."
+
+msgid "Repetir: a Fila"
+msgstr "Repetir: la Cola"
+
+msgid "Repetir: a faixa"
+msgstr "Repetir: la pista"
+
+msgid "Repetir: desligado"
+msgstr "Repetir: desactivado"
+
+msgid "exclusivo"
+msgstr "exclusivo"
+
+msgid "pedindo o aparelho"
+msgstr "pidiendo el dispositivo"
+
+msgid "Modo de saída do som"
+msgstr "Modo de salida del sonido"
+
+msgid "O som vai direto ao aparelho, sem a mistura do sistema. O volume passa a ser o do aparelho."
+msgstr "El sonido va directo al dispositivo, sin la mezcla del sistema. El volumen pasa a ser el del dispositivo."
+
+msgid "O modo exclusivo precisa de um aparelho. Escolha um na lista abaixo."
+msgstr "El modo exclusivo necesita un dispositivo. Elige uno en la lista de abajo."

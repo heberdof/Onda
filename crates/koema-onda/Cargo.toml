@@ -1,0 +1,29 @@
+[package]
+name = "koema-onda"
+description = "Onda: a music and video player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# Ways in for the tests of the whole program (the environment names the device, a click answers the
+# volume warning). Only the tests turn it on; a release build refuses it.
+test-hooks = []
+
+[dependencies]
+gtk4.workspace = true
+glib.workspace = true
+gio.workspace = true
+gettext-rs.workspace = true
+serde.workspace = true
+toml.workspace = true
+gstreamer.workspace = true
+gstreamer-audio.workspace = true
+gstreamer-video.workspace = true
+gst-plugin-gtk4.workspace = true
+onda-exclusivo = { path = "../onda-exclusivo" }
+
+[dev-dependencies]
+koema-onda = { path = ".", features = ["test-hooks"] }
+tempfile.workspace = true
