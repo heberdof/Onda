@@ -77,3 +77,11 @@ RUN cd /tmp && tar -xf /fontes/gtk-4.22.5.tar.xz && cd gtk-4.22.5 \
          -Dbuild-examples=false -Dbuild-demos=false -Dprint-cups=disabled -Dcloudproviders=disabled \
          -Dsysprof=disabled -Dx11-backend=true -Dwayland-backend=true \
     && ninja -C build ${JOBS:+-j$JOBS} install && rm -rf /tmp/gtk-*
+
+# the licences of what was compiled here, for the AppImage to carry
+RUN for t in wayland-1.26.0 wayland-protocols-1.50 glib-2.88.4 harfbuzz-15.2.0 cairo-1.18.6 pango-1.56.4 \
+      gtk-4.22.5; do \
+      names=$(tar -tf /fontes/$t.tar.xz | grep -E "^$t/(COPYING[^/]*|LICENSES/.+)$") \
+      && mkdir -p /opt/onda/share/licenses/$t \
+      && tar -xf /fontes/$t.tar.xz -C /opt/onda/share/licenses/$t --strip-components=1 $names || exit 1; \
+    done
