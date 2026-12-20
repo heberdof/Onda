@@ -56,13 +56,17 @@ pub fn run() -> glib::ExitCode {
 }
 
 /// Where the sound goes: the system's own sink, the mix of every program.
-/// `ONDA_AUDIO_SINK` names another element, and exists only for tests of the whole program; an element
-/// that cannot be made is an error, never a fall back to the system's sink.
+/// `ONDA_AUDIO_SINK` names another element, and exists only for tests of the whole program (feature
+/// `test-hooks`, which a release build refuses); an element that cannot be made is an error, never a fall
+/// back to the system's sink.
 fn audio_sink() -> Result<gst::Element, String> {
+    #[cfg(feature = "test-hooks")]
     let name = match std::env::var("ONDA_AUDIO_SINK") {
         Ok(name) if !name.is_empty() => name,
         _ => "autoaudiosink".to_owned(),
     };
+    #[cfg(not(feature = "test-hooks"))]
+    let name = "autoaudiosink".to_owned();
     gst::ElementFactory::make(&name)
         .build()
         .map_err(|error| format!("koema-onda: the audio sink {name} cannot be made: {error}"))
