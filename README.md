@@ -1,6 +1,6 @@
 # Onda
 
-Tocador de música e vídeo, feito para o KoemaOS. O programa é `koema-onda`.
+Tocador de música e vídeo para Linux. É o tocador padrão do KoemaOS e roda também em outras distribuições, pelo AppImage. O programa é `koema-onda`.
 
 **Em construção.**
 
@@ -15,6 +15,11 @@ Tocador de música e vídeo, feito para o KoemaOS. O programa é `koema-onda`.
 - Funcionar sozinho: esta pasta não depende de nenhum outro programa do KoemaOS para compilar.
 
 Os termos estão em [`GLOSSARY.md`](GLOSSARY.md) e as decisões de projeto em [`docs/adr/`](docs/adr/).
+
+## Instalar
+
+- **KoemaOS:** o Onda vem no sistema, no pacote `koema-onda`.
+- **Outras distribuições:** baixe o AppImage na [página de versões](../../releases), confira a soma (`sha256sum -c Onda-<versão>-x86_64.AppImage.sha256`), dê permissão de execução (`chmod +x Onda-<versão>-x86_64.AppImage`) e abra. Ele roda em Ubuntu 24.04, Debian 13, Fedora 40 ou mais novos, e em outras distribuições x86_64 com a biblioteca C 2.38 ou mais nova. O GTK e o GStreamer vão dentro dele; os drivers de vídeo, o som e as fontes são os do computador.
 
 ## Compilar e testar
 
