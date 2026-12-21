@@ -4,6 +4,10 @@ Tocador de música e vídeo, feito para o KoemaOS. O programa é `koema-onda`.
 
 **Em construção.**
 
+![O Onda no tema escuro, tocando uma música](docs/capturas/onda-escuro.png)
+
+![O Onda no tema claro](docs/capturas/onda-claro.png)
+
 ## O que ele se propõe a fazer
 
 - Tocar os arquivos de música e de vídeo do computador.
@@ -22,6 +26,8 @@ cargo test --locked
 ```
 
 Os testes não tocam som, não abrem aparelho de som de verdade e não usam a rede.
+
+A música das capturas é *Wake up, heroic figure*, de Komiku, do álbum *It's Time For Adventure! Vol 4*, em domínio público (CC0), tirada do Internet Archive.
 
 ## Licença
 
