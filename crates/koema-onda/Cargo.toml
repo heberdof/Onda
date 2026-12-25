@@ -10,6 +10,9 @@ license.workspace = true
 # Ways in for the tests of the whole program (the environment names the device, a click answers the
 # volume warning). Only the tests turn it on; a release build refuses it.
 test-hooks = []
+# SQLite built into the program, from the copy that comes with its crate, for a system whose own is older than
+# Onda needs. It gets none of the system's fixes. Off, the program is linked with the system's.
+bundled-sqlite = ["rusqlite/bundled"]
 
 [dependencies]
 gtk4.workspace = true
@@ -22,6 +25,7 @@ gstreamer.workspace = true
 gstreamer-audio.workspace = true
 gstreamer-video.workspace = true
 gst-plugin-gtk4.workspace = true
+rusqlite.workspace = true
 onda-exclusivo = { path = "../onda-exclusivo" }
 
 [dev-dependencies]

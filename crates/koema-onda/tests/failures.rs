@@ -37,6 +37,30 @@ fn compile_catalogues(into: &Path) {
     }
 }
 
+/// The FLAC file with this comment and no other, whole and with its sound spoilt.
+fn with_a_comment(flac: &[u8], comment: &str) -> (Vec<u8>, Vec<u8>) {
+    let size = |size: usize| u32::try_from(size).unwrap();
+    let mut body = size(0).to_le_bytes().to_vec();
+    body.extend(size(1).to_le_bytes());
+    body.extend(size(comment.len()).to_le_bytes());
+    body.extend(comment.as_bytes());
+    // the mark of the file and its first block, which says the format; then the comment, as the last block
+    let mut whole = flac[..42].to_vec();
+    whole[4] &= 0x7f;
+    whole.push(0x84);
+    whole.extend(&size(body.len()).to_be_bytes()[1..]);
+    whole.extend(body);
+    let mut at = 4;
+    while flac[at] & 0x80 == 0 {
+        at += 4 + u32::from_be_bytes([0, flac[at + 1], flac[at + 2], flac[at + 3]]) as usize;
+    }
+    at += 4 + u32::from_be_bytes([0, flac[at + 1], flac[at + 2], flac[at + 3]]) as usize;
+    let mut broken = whole.clone();
+    whole.extend(&flac[at..]);
+    broken.extend(flac[at..].iter().map(|byte| byte ^ 0x55));
+    (whole, broken)
+}
+
 /// Lowers the rank of every decoder of FLAC to none, as on a computer that has none: GStreamer then
 /// says that a decoder is missing. Only this process sees it.
 fn remove_the_flac_decoders() -> Vec<String> {
@@ -165,6 +189,23 @@ fn each_kind_of_failure_is_told_in_plain_words_in_three_languages() {
     let flac = path_in(&dir, "boa.flac");
     make_tone(&flac, FORMATS[0], 0.3, 440, "title=Teste,artist=Joana");
     probe::probe(&flac).expect("the FLAC plays while the decoders are there");
+    // songs whose comment has addresses, one to a line: they point to nothing
+    let (with_shop, broken_shop) = (path_in(&dir, "loja.flac"), path_in(&dir, "loja-ruim.flac"));
+    // (at 44,100 Hz the head of a FLAC has the byte of a new line in it, which would hide the comment)
+    let shop = path_in(&dir, "loja-sem-nada.flac");
+    let format = Format {
+        rate: 48_000,
+        ..FORMATS[0]
+    };
+    make_tone(&shop, format, 0.3, 440, "title=Teste");
+    let (whole, broken) = with_a_comment(
+        &std::fs::read(&shop).unwrap(),
+        "DESCRIPTION=Loja: https://loja.example.com\nhttps://banda.example.com\nObrigado",
+    );
+    std::fs::write(&with_shop, whole).unwrap();
+    std::fs::write(&broken_shop, broken).unwrap();
+    probe::probe(&with_shop).expect("the FLAC with the comment plays");
+    assert_eq!(read(&broken_shop).1, Failure::Damaged);
     let removed = remove_the_flac_decoders();
     assert!(
         !removed.is_empty(),
@@ -188,6 +229,66 @@ fn each_kind_of_failure_is_told_in_plain_words_in_three_languages() {
         kind.sentence()
     );
 
+    assert_eq!(read(&with_shop).1, kind, "the comment changes nothing");
+
+    // a letter with the name of a song, and addresses in it
+    let letter = path_in(&dir, "carta.mp3");
+    std::fs::write(&letter, "Loja: http://a.example.com\nhttp://b.example.com\n").unwrap();
+    assert_eq!(read(&letter).1, Failure::NotMedia);
+
+    // a file that only points to the internet says so, whatever its kind
+    let film = |address: &str| {
+        let sized = |size: usize| u32::try_from(size).unwrap().to_be_bytes();
+        let atom = |kind: &str, body: &[u8]| [&sized(body.len() + 8), kind.as_bytes(), body].concat();
+        let to = [
+            &b"\0\0\0\0url "[..],
+            &sized(address.len() + 1),
+            address.as_bytes(),
+            b"\0",
+        ]
+        .concat();
+        atom("moov", &atom("rmra", &atom("rmda", &atom("rdrf", &to))))
+    };
+    let made = |name: &str, address: &str| {
+        match name {
+        "lista.mp3" => format!("{address}\n").into_bytes(),
+        "hls.mp3" => format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n{address}\n").into_bytes(),
+        "dash.mp4" => format!("<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" type=\"static\"><Period><BaseURL>{address}</BaseURL></Period></MPD>").into_bytes(),
+        "smooth.wma" => format!("<?xml version=\"1.0\"?><SmoothStreamingMedia MajorVersion=\"2\"><StreamIndex Type=\"audio\" Url=\"{address}\"/></SmoothStreamingMedia>").into_bytes(),
+        "asx.wma" => format!("<asx version=\"3.0\"><entry><ref href=\"{address}\"/></entry></asx>").into_bytes(),
+        "filme.mov" => film(address),
+        "sdp.mp3" => format!("v=0\no=- 0 0 IN IP4 203.0.113.9\ns=x\nu={address}\nc=IN IP4 203.0.113.9\nt=0 0\nm=audio 5004 RTP/AVP 0\n").into_bytes(),
+        _ => unreachable!(),
+    }
+    };
+    for name in [
+        "lista.mp3",
+        "hls.mp3",
+        "dash.mp4",
+        "smooth.wma",
+        "asx.wma",
+        "filme.mov",
+    ] {
+        for (address, far) in [
+            ("https://radio.example.com/a", true),
+            ("http://192.168.0.10/a", false),
+            ("file:///musicas/a.wav", false),
+        ] {
+            let path = path_in(&dir, name);
+            std::fs::write(&path, made(name, address)).unwrap();
+            let kind = read(&path).1;
+            assert_eq!(kind == Failure::Elsewhere, far, "{name} with {address}: {kind:?}");
+        }
+    }
+    // an SDP names a machine, often of the house: it keeps the sentence it had
+    let sdp = path_in(&dir, "sdp.mp3");
+    std::fs::write(&sdp, made("sdp.mp3", "https://radio.example.com/a")).unwrap();
+    assert_eq!(read(&sdp).1, Failure::Unsupported(Some("SDP".into())));
+    assert_eq!(
+        Failure::Elsewhere.sentence(),
+        "Este arquivo aponta para um endereço da internet, e o Onda só toca o que está neste computador."
+    );
+
     // the same words in English and in Spanish, from the catalogues compiled the way the package will
     let locale = temp();
     compile_catalogues(locale.path());
@@ -198,6 +299,7 @@ fn each_kind_of_failure_is_told_in_plain_words_in_three_languages() {
         Failure::Unreadable,
         Failure::Damaged,
         Failure::Other,
+        Failure::Elsewhere,
     ];
     let portuguese: Vec<String> = kinds.iter().map(Failure::sentence).collect();
     let mut said = Vec::new();
@@ -220,5 +322,13 @@ fn each_kind_of_failure_is_told_in_plain_words_in_three_languages() {
         assert!(sentences[1].contains("FLAC"), "{lang}: {}", sentences[1]);
         said.push(sentences);
     }
+    let elsewhere = said.iter().map(|sentences| sentences.last().unwrap().as_str());
+    assert_eq!(
+        elsewhere.collect::<Vec<_>>(),
+        [
+            "This file points to an address on the internet, and Onda only plays what is on this computer.",
+            "Este archivo apunta a una dirección de internet, y Onda solo reproduce lo que está en este equipo.",
+        ]
+    );
     assert_ne!(said[0], said[1], "the two languages are not the same");
 }

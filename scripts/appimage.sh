@@ -5,6 +5,10 @@
 # 13, Fedora 40 and the like). The base (scripts/appimage/Dockerfile) compiles GTK 4.22 and what it needs
 # newer than Ubuntu has; scripts/appimage/montar.sh builds Onda in it and puts the AppImage together.
 #
+# Before each AppImage, look for `libsqlite3-sys` in the RustSec list (https://rustsec.org), at the version in
+# Cargo.lock: the SQLite inside the AppImage is that crate's copy, and gets none of the system's fixes. With a
+# flaw that reaches Onda, the crate is updated first.
+#
 # The runtime is AppImage's type2-runtime, release 20251108
 # (https://github.com/AppImage/type2-runtime/releases), checked against its checksum below. The sources the
 # base needs (scripts/appimage/fontes) are kept in <output folder>/fontes: what is missing there is

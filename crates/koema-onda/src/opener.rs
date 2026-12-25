@@ -3,7 +3,7 @@
 //! loop. The person's files are only read.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    failure,
+    cue, failure,
     i18n::{fill, gettext, ngettext},
     player::Player,
     probe,
@@ -141,7 +141,8 @@ impl Opener {
             .name("onda-look".into())
             .spawn(move || {
                 while let Ok(track) = looking.recv() {
-                    let kind = look(&track.path);
+                    // why a song of a sheet does not play may be known already: its file has nothing wrong
+                    let kind = track.failure.clone().unwrap_or_else(|| look(&track.path));
                     if looked.send((track, kind)).is_err() {
                         break;
                     }
@@ -153,23 +154,29 @@ impl Opener {
         glib::MainContext::ref_thread_default().spawn_local(async move {
             loop {
                 glib::timeout_future(Duration::from_millis(100)).await;
+                // taken before what was read: a file's failure is found after its reading, which would erase it
+                let bad: Vec<_> = found.try_iter().collect();
+                // all that was read by now goes in together: the window draws the Fila once a turn
+                let mut done = Vec::new();
                 loop {
-                    let read = match read.try_recv() {
-                        Ok(read) => read,
+                    match read.try_recv() {
+                        Ok(read) => done.push(read),
                         Err(TryRecvError::Empty) => break,
                         // the reader has stopped: the Opener is gone
                         Err(TryRecvError::Disconnected) => return,
-                    };
-                    target.update(read.id, |track| {
+                    }
+                }
+                target.update_all(done.into_iter().map(|read| {
+                    (read.id, move |track: &mut Track| {
                         let (id, path) = (track.id, track.path.clone());
                         *track = read;
                         track.id = id;
                         track.path = path;
-                    });
-                }
-                while let Ok((track, kind)) = found.try_recv() {
+                    })
+                }));
+                target.set_failures(bad.iter().map(|(track, kind)| (track.id, kind.clone())));
+                for (track, kind) in bad {
                     let plain = kind.sentence();
-                    target.set_failure(track.id, kind);
                     if let Some(reason) = track.problem {
                         said(fill(gettext("Não toca: {}. {}"), &[&track.title, &plain]), reason);
                     }
@@ -188,8 +195,9 @@ impl Opener {
     /// Puts what is in `paths` at the end of the Fila and has it read.
     pub fn open(&self, paths: &[PathBuf]) -> Opened {
         let found = scan::scan(paths);
-        let said = left_out_text(&found.left_out);
-        let tracks: Vec<Track> = found.files.iter().map(|path| Track::from_path(path)).collect();
+        let mut left_out = found.left_out.clone();
+        let tracks = tracks_of(&found, &mut left_out);
+        let said = left_out_text(&left_out);
         let first = self.player.append(tracks);
         if let Some(first) = first {
             for track in self.player.tracks().into_iter().skip(first) {
@@ -198,6 +206,39 @@ impl Opener {
         }
         Opened { first, said }
     }
+}
+
+/// The tracks of what was found: a file is a track, and a cue sheet is a track for each of its songs.
+/// A sheet found in a folder takes the place of the sound file it describes (the disc does not show
+/// twice); a sheet that cannot be opened adds nothing and is told with what was left out.
+fn tracks_of(found: &scan::Scan, left_out: &mut Vec<(PathBuf, Why)>) -> Vec<Track> {
+    let mut sheets: HashMap<&Path, Vec<Track>> = HashMap::new();
+    let mut described: HashSet<PathBuf> = HashSet::new();
+    for (at, path) in found
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| scan::is_cue(path))
+    {
+        match cue::open(path) {
+            Ok(opened) => {
+                if found.in_folders.contains(&at) {
+                    described.extend(opened.files);
+                }
+                sheets.insert(path, opened.tracks);
+            }
+            Err(problem) => left_out.push((path.clone(), Why::Sheet(problem.sentence()))),
+        }
+    }
+    let mut tracks = Vec::new();
+    for (at, path) in found.files.iter().enumerate() {
+        if scan::is_cue(path) {
+            tracks.extend(sheets.get(path.as_path()).cloned().unwrap_or_default());
+        } else if !(found.in_folders.contains(&at) && described.contains(path)) {
+            tracks.push(Track::from_path(path));
+        }
+    }
+    tracks
 }
 
 /// What was left out, said plainly: how many, and the first few by name and why.
@@ -224,6 +265,7 @@ pub fn left_out_text(left_out: &[(PathBuf, Why)]) -> String {
             Why::NotSound => gettext("não é som"),
             Why::Missing => gettext("não existe"),
             Why::Unreadable(why) => fill(gettext("não foi possível ler ({})"), &[why]),
+            Why::Sheet(sentence) => sentence.clone(),
         };
         text += &format!("\n{} ({reason})", name(path));
     }

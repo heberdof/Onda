@@ -82,7 +82,15 @@ impl Wave {
             let adjustment = adjustment.clone();
             let state = state.clone();
             area.set_draw_func(move |area, cr, width, height| {
-                draw(area, cr, width, height, &adjustment, &state, glib::monotonic_time());
+                draw(
+                    area,
+                    cr,
+                    width,
+                    height,
+                    &adjustment,
+                    &state,
+                    glib::monotonic_time(),
+                );
             });
         }
         let wave = Self { area, state };
@@ -212,10 +220,20 @@ mod tests {
     fn the_wave_rises_and_lies_down_in_the_slow_time_and_never_goes_past_its_end() {
         let state = State::default();
         state.playing.set(true);
-        let heights: Vec<f64> = (0..=10).map(|step| state.rise(step * SETTLE as i64 / 10)).collect();
+        let heights: Vec<f64> = (0..=10)
+            .map(|step| state.rise(step * SETTLE as i64 / 10))
+            .collect();
         assert_eq!(heights[0], 0.0);
-        assert!((heights[10] - 1.0).abs() < 1e-9, "risen at the end of the slow time");
-        assert!(heights.windows(2).all(|pair| pair[1] >= pair[0] && pair[1] <= 1.0), "no bounce: {heights:?}");
+        assert!(
+            (heights[10] - 1.0).abs() < 1e-9,
+            "risen at the end of the slow time"
+        );
+        assert!(
+            heights
+                .windows(2)
+                .all(|pair| pair[1] >= pair[0] && pair[1] <= 1.0),
+            "no bounce: {heights:?}"
+        );
         assert_eq!(state.rise(SETTLE as i64 * 3), 1.0);
         state.playing.set(false);
         state.rise_then.set(1.0);

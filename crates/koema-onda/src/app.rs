@@ -18,10 +18,11 @@ use crate::{
 pub fn run() -> glib::ExitCode {
     if std::env::args().any(|arg| arg == "--version") {
         println!("koema-onda {}", env!("CARGO_PKG_VERSION"));
+        println!("SQLite {}", rusqlite::version());
         return glib::ExitCode::SUCCESS;
     }
     i18n::init(&i18n::locale_dir());
-    if let Err(error) = gst::init()
+    if let Err(error) = onda_exclusivo::init()
         .map_err(|e| e.to_string())
         .and_then(|()| audio_sink().map(|_| ()))
     {
@@ -73,7 +74,7 @@ fn audio_sink() -> Result<gst::Element, String> {
 }
 
 fn build(app: &gtk::Application) -> Ui {
-    gst::init().expect("GStreamer starts");
+    onda_exclusivo::init().expect("GStreamer starts");
     let sink = audio_sink().expect("the sink was checked when the program started");
     let player = Player::new(sink).expect("the player starts");
     // the device of the exclusive mode is the one the person wrote in Onda's file, and no other. With no

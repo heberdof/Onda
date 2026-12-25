@@ -14,6 +14,13 @@ pub const SOUND: &[&str] = &[
     "ape", "wma", "mka", "mpc", "tta", "caf", "weba",
 ];
 
+/// DSD, which the exclusive mode reads by its own reader. Apart from `SOUND` because a cue sheet cannot
+/// play a stretch of one.
+pub const DSD: &[&str] = &["dsf", "dff"];
+
+/// The cue sheet: the text that tells where the songs of a disc kept in one file start.
+pub const CUE: &str = "cue";
+
 /// Video files: they enter the Fila as music does, and the probe tells whether there is a picture in them.
 pub const VIDEO: &[&str] = &[
     "mp4", "m4v", "mkv", "webm", "avi", "mov", "mpg", "mpeg", "ogv", "wmv", "ts",
@@ -27,12 +34,32 @@ pub enum Why {
     Unreadable(String),
     /// It does not exist.
     Missing,
+    /// A cue sheet that cannot be opened: what is wrong with it, as a sentence.
+    Sheet(String),
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Scan {
     pub files: Vec<PathBuf>,
     pub left_out: Vec<(PathBuf, Why)>,
+    /// The places in `files` of what was found inside a folder (the others were named by the person): the
+    /// same file may be there both ways.
+    pub in_folders: HashSet<usize>,
+}
+
+/// Whether the name says the file is a cue sheet.
+pub fn is_cue(path: &Path) -> bool {
+    extension(path) == CUE
+}
+
+/// Whether the name says the file is one of sound.
+pub fn is_sound(path: &Path) -> bool {
+    SOUND.contains(&extension(path).as_str())
+}
+
+/// Whether the name says the file is one of DSD.
+pub fn is_dsd(path: &Path) -> bool {
+    DSD.contains(&extension(path).as_str())
 }
 
 /// Whether the name says the file is a video (the probe has the last word, once it has read it).
@@ -73,7 +100,10 @@ pub fn scan(paths: &[PathBuf]) -> Scan {
                 .left_out
                 .push((path.clone(), Why::Unreadable(error.to_string()))),
             Ok(meta) if meta.is_dir() => walk(path, &mut found, &mut seen),
-            Ok(_) => found.files.push(path.clone()),
+            // (a sheet that is no file is told by who reads sheets, which does not open it)
+            Ok(meta) if meta.is_file() || is_cue(path) => found.files.push(path.clone()),
+            // a pipe or a device: whoever opens it may wait for good
+            Ok(_) => found.left_out.push((path.clone(), Why::NotSound)),
         }
     }
     found
@@ -114,7 +144,11 @@ fn walk(dir: &Path, found: &mut Scan, seen: &mut HashSet<PathBuf>) {
             walk(&entry, found, seen);
         } else {
             let ext = extension(&entry);
-            if SOUND.contains(&ext.as_str()) || VIDEO.contains(&ext.as_str()) {
+            let listed = [SOUND, DSD, VIDEO]
+                .iter()
+                .any(|kind| kind.contains(&ext.as_str()));
+            if (listed && meta.is_file()) || ext == CUE {
+                found.in_folders.insert(found.files.len());
                 found.files.push(entry);
             } else {
                 found.left_out.push((entry, Why::NotSound));

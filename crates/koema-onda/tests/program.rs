@@ -5,35 +5,12 @@
 mod common;
 
 use std::{
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     time::Duration,
 };
 
 use common::*;
 use glib::{VariantDict, variant::ToVariant};
-
-/// The program as a child of the test: ended when this goes, so that a test that fails leaves none behind.
-struct Running(Child);
-
-impl std::ops::Deref for Running {
-    type Target = Child;
-    fn deref(&self) -> &Child {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for Running {
-    fn deref_mut(&mut self) -> &mut Child {
-        &mut self.0
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 fn start(bus: &Bus, display: &Broadway, files: &[&std::path::Path]) -> Running {
     start_with(bus, display, "fakesink", files)
@@ -51,8 +28,8 @@ fn start_logging(
     files: &[&std::path::Path],
     errors: Stdio,
 ) -> Running {
-    Running(
-        Command::new(env!("CARGO_BIN_EXE_koema-onda"))
+    Running::start(
+        &mut Command::new(env!("CARGO_BIN_EXE_koema-onda"))
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .envs(barrier_env())
@@ -63,9 +40,7 @@ fn start_logging(
             .env("GSETTINGS_BACKEND", "memory")
             .args(files)
             .stdout(Stdio::null())
-            .stderr(errors)
-            .spawn()
-            .expect("the program starts"),
+            .stderr(errors),
     )
 }
 
@@ -335,7 +310,7 @@ fn run_a_sink_that_cannot_be_made_is_an_error_and_never_the_systems_sink() {
         .arg(&a)
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
+    let mut child = Running::start(&mut command);
     let end = std::time::Instant::now() + Duration::from_secs(20);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -445,8 +420,8 @@ fn run_repeat_and_shuffle_come_back() {
         Some(VariantDict::new(Some(&reply.child_value(0))))
     };
     let run = || {
-        Running(
-            Command::new(env!("CARGO_BIN_EXE_koema-onda"))
+        Running::start(
+            &mut Command::new(env!("CARGO_BIN_EXE_koema-onda"))
                 .env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap_or_default())
                 .envs(barrier_env())
@@ -457,9 +432,7 @@ fn run_repeat_and_shuffle_come_back() {
                 .env("ONDA_AUDIO_SINK", "fakesink")
                 .env("GSETTINGS_BACKEND", "memory")
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("the program starts"),
+                .stderr(Stdio::null()),
         )
     };
     let mut program = run();
@@ -513,4 +486,24 @@ fn run_repeat_and_shuffle_come_back() {
     assert_eq!(state.lookup::<bool>("Shuffle").unwrap(), Some(false));
     let _ = program.kill();
     let _ = program.wait();
+}
+
+/// The build of the AppImage asks the program which SQLite it runs with.
+#[test]
+fn the_version_says_which_sqlite_is_in_use() {
+    setup();
+    let said = std::process::Command::new(env!("CARGO_BIN_EXE_koema-onda"))
+        .arg("--version")
+        .env_clear()
+        .envs(barrier_env())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(said.stdout).unwrap(),
+        format!(
+            "koema-onda {}\nSQLite {}\n",
+            env!("CARGO_PKG_VERSION"),
+            rusqlite::version()
+        )
+    );
 }

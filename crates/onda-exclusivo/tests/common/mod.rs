@@ -2,6 +2,9 @@
 //! file, a fake device of our own, and makers of sound files from samples the tests know.
 #![allow(dead_code)]
 
+#[path = "../private_root/mod.rs"]
+pub mod private_root;
+
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
@@ -15,10 +18,6 @@ use std::time::Duration;
 const SLOTS: usize = 256;
 static ONCE: Once = Once::new();
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
-
-fn dir() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("barrier-{}", std::process::id()))
-}
 
 /// The environment of the barrier: no sound server, a private ALSA configuration, private folders.
 fn barrier_env(dir: &Path) -> Vec<(&'static str, String)> {
@@ -44,8 +43,9 @@ pub fn barrier() {
         probe_child(&name);
     }
     ONCE.call_once(|| {
-        let dir = dir();
-        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: runs once, before this process starts any other thread that reads the environment.
+        unsafe { private_root::make() };
+        let dir = private_root::root();
         for d in ["xdg/config", "xdg/data", "xdg/cache", "xdg/state", "xdg/run"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
@@ -106,7 +106,10 @@ fn probe_child(name: &str) -> ! {
 pub fn slot() -> (String, PathBuf) {
     let i = NEXT_SLOT.fetch_add(1, Ordering::SeqCst);
     assert!(i < SLOTS);
-    (format!("s{i:03}"), dir().join(format!("s{i:03}.raw")))
+    (
+        format!("s{i:03}"),
+        private_root::root().join(format!("s{i:03}.raw")),
+    )
 }
 
 /// Opens one slot after the other, one per opening of the device, and tells their files.
@@ -501,7 +504,9 @@ pub fn wait_pos(player: &Player, frames: u64) {
     while player.position().frames < frames {
         assert!(
             start.elapsed() < Duration::from_secs(30),
-            "the position never reached {frames}"
+            "the position never reached {frames}: {:?}, and the player said {:?}",
+            player.position(),
+            player.events().try_iter().collect::<Vec<_>>()
         );
         std::thread::sleep(Duration::from_millis(1));
     }

@@ -156,7 +156,7 @@ fn every_way(path: &Path, values: &[i32], bits: u32, what: &str) {
         "past the end",
         &|p, _| {
             wait_pos(p, 2000);
-            p.seek(0, total + 5000)
+            p.seek(0, total + 5000);
         },
         &[total + 5000],
     );
@@ -169,7 +169,9 @@ fn every_way(path: &Path, values: &[i32], bits: u32, what: &str) {
         "several quickly",
         &|p, _| {
             wait_pos(p, 1000);
-            quick.iter().for_each(|t| p.seek(0, *t))
+            for t in quick {
+                p.seek(0, t);
+            }
         },
         &quick,
     );

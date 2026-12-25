@@ -59,11 +59,23 @@ impl Agora {
         let words = gtk::Box::new(gtk::Orientation::Vertical, 4);
         words.add_css_class("agora-palavras");
         words.set_margin_top(28);
-        let title = gtk::Label::builder().justify(gtk::Justification::Center).wrap(true).max_width_chars(28).build();
+        let title = gtk::Label::builder()
+            .justify(gtk::Justification::Center)
+            .wrap(true)
+            .max_width_chars(28)
+            .build();
         title.add_css_class("agora-titulo");
-        let artist = gtk::Label::builder().justify(gtk::Justification::Center).wrap(true).max_width_chars(36).build();
+        let artist = gtk::Label::builder()
+            .justify(gtk::Justification::Center)
+            .wrap(true)
+            .max_width_chars(36)
+            .build();
         artist.add_css_class("agora-artista");
-        let album = gtk::Label::builder().justify(gtk::Justification::Center).wrap(true).max_width_chars(40).build();
+        let album = gtk::Label::builder()
+            .justify(gtk::Justification::Center)
+            .wrap(true)
+            .max_width_chars(40)
+            .build();
         album.add_css_class("agora-album");
         words.append(&title);
         words.append(&artist);
@@ -120,4 +132,3 @@ pub fn come_in(parts: &[&gtk::Widget]) {
         });
     }
 }
-

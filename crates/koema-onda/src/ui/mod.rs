@@ -6,17 +6,17 @@
 mod agora;
 mod aurora;
 mod bar;
-mod fila;
 mod dither;
+mod fila;
 mod mini;
 pub mod refused;
 mod settings;
 mod singing;
 mod spotlight;
-mod wave;
 pub mod transport;
 pub mod video;
 pub mod warning;
+mod wave;
 
 use std::{
     cell::{Cell, RefCell},
@@ -32,7 +32,12 @@ pub use bar::{APP_ICON, Bar, Kind};
 fn without_icon(layout: &str) -> String {
     layout
         .split(':')
-        .map(|side| side.split(',').filter(|b| b.trim() != "icon").collect::<Vec<_>>().join(","))
+        .map(|side| {
+            side.split(',')
+                .filter(|b| b.trim() != "icon")
+                .collect::<Vec<_>>()
+                .join(",")
+        })
         .collect::<Vec<_>>()
         .join(":")
 }
@@ -40,7 +45,10 @@ fn without_icon(layout: &str) -> String {
 #[cfg(test)]
 #[test]
 fn the_icon_leaves_the_layout_and_the_buttons_stay_where_they_are() {
-    assert_eq!(without_icon("icon:minimize,maximize,close"), ":minimize,maximize,close");
+    assert_eq!(
+        without_icon("icon:minimize,maximize,close"),
+        ":minimize,maximize,close"
+    );
     assert_eq!(without_icon("close,icon:"), "close:");
     assert_eq!(without_icon("menu:close"), "menu:close");
 }
@@ -1082,7 +1090,11 @@ impl Ui {
         };
         self.page.set(page);
         self.stack.set_visible_child_name(page.name());
-        self.aurora.set_strength(if page == Page::Agora { aurora::FULL } else { aurora::SOFT });
+        self.aurora.set_strength(if page == Page::Agora {
+            aurora::FULL
+        } else {
+            aurora::SOFT
+        });
         self.sidebar
             .set_visible(matches!(page, Page::Fila | Page::Settings));
         self.bar.root.set_visible(page != Page::Video);

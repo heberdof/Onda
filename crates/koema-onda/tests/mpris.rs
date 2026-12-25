@@ -25,10 +25,13 @@ struct World {
 
 fn world(tracks: usize) -> World {
     setup();
+    world_on(tracks, sink().0)
+}
+
+fn world_on(tracks: usize, sink: gstreamer::Element) -> World {
     let bus = Bus::start("mpris");
     let context = glib::MainContext::new();
     let dir = temp();
-    let (sink, _capture) = sink();
     let (player, service, client, opened, raised) = context
         .with_thread_default(|| {
             let player = Player::new(sink).unwrap();
@@ -521,6 +524,232 @@ fn the_repeat_and_the_shuffle_are_read_written_and_announced_on_the_bus() {
                         .iter()
                         .any(|(_, d)| d.lookup::<bool>("Shuffle").ok().flatten() == Some(false))
             });
+        })
+        .unwrap();
+}
+
+const LYRICS: &str = "[ar:Marina Calado]\n[00:01.00]Primeira linha\n[00:02.50]Segunda, é a última\n";
+
+/// The words the bus is given for the track of now (`xesam:asText`).
+fn words(w: &World) -> Option<String> {
+    let all = w.get_all(mpris::PLAYER);
+    let meta = VariantDict::new(Some(&all.lookup_value("Metadata", None).unwrap()));
+    meta.lookup::<String>("xesam:asText").unwrap()
+}
+
+/// Reads track `at` of the Fila again, as the reader does.
+fn read_again(w: &World, at: usize) {
+    let id = w.player.tracks()[at].id;
+    let cache = w._dir.path().join("cache");
+    w.player
+        .update(id, |track| koema_onda::probe::fill(track, &cache));
+}
+
+#[test]
+fn the_words_in_the_lrc_beside_the_song_are_announced_and_change_and_go_with_the_track() {
+    let w = world(3);
+    w.context
+        .with_thread_default(|| {
+            let beside = |name: &str, text: &str| std::fs::write(w._dir.path().join(name), text).unwrap();
+            let heard = listen(&w);
+            assert_eq!(words(&w), None);
+            beside("t0.lrc", LYRICS);
+            beside("t2.LRC", "\u{feff}[00:03.00]Outra música\r\n");
+            (0..3).for_each(|at| read_again(&w, at));
+            // the times go as they are: who shows the words reads them
+            assert_eq!(words(&w).as_deref(), Some(LYRICS));
+            let told = |expected: Option<&str>| {
+                heard.borrow().iter().rev().find_map(|(_, dict)| {
+                    let meta = VariantDict::new(Some(&dict.lookup_value("Metadata", None)?));
+                    Some(meta.lookup::<String>("xesam:asText").unwrap().as_deref() == expected)
+                }) == Some(true)
+            };
+            wait(&w.context, 5, "the bus is told of the words", || {
+                told(Some(LYRICS))
+            });
+            w.player.play_index(1);
+            wait(&w.context, 5, "the words go with the track", || told(None));
+            assert_eq!(words(&w), None);
+            w.player.play_index(2);
+            // without the byte-order mark, which would hide the first time from who reads it
+            let other = "[00:03.00]Outra música\r\n";
+            wait(&w.context, 5, "the words of the third track", || {
+                told(Some(other))
+            });
+            assert_eq!(words(&w).as_deref(), Some(other));
+        })
+        .unwrap();
+}
+
+#[test]
+fn the_words_of_an_opened_song_are_announced_once_its_file_has_been_read() {
+    let w = world(0);
+    w.context
+        .with_thread_default(|| {
+            let song = path_in(&w._dir, "farol.wav");
+            make_tone(&song, FORMATS[1], 6.0, 330, "");
+            std::fs::write(song.with_extension("lrc"), LYRICS).unwrap();
+            let cache = w._dir.path().join("cache");
+            let opener = koema_onda::opener::Opener::new(&w.player, &cache, |_| {});
+            opener.open(std::slice::from_ref(&song));
+            w.player.play_index(0);
+            wait(&w.context, 20, "the words of the song", || {
+                words(&w).as_deref() == Some(LYRICS)
+            });
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_lrc_that_is_empty_unreadable_or_no_words_is_not_announced_and_is_no_problem() {
+    let w = world(1);
+    w.context
+        .with_thread_default(|| {
+            let lrc = w._dir.path().join("t0.lrc");
+            let long = "[00:01.00]la\n".repeat(30_000);
+            for (what, bytes) in [
+                ("empty", &b""[..]),
+                ("blank", b" \r\n\n"),
+                (
+                    "only what it says of the song",
+                    b"[ar:Marina Calado]\n[00:01.00]\n",
+                ),
+                ("not a text", b"[00:01.00]a\0b\n"),
+                ("far longer than any song", long.as_bytes()),
+            ] {
+                std::fs::write(&lrc, LYRICS).unwrap();
+                read_again(&w, 0);
+                assert!(words(&w).is_some(), "before: {what}");
+                std::fs::write(&lrc, bytes).unwrap();
+                read_again(&w, 0);
+                assert_eq!(words(&w), None, "{what}");
+                assert_eq!(w.player.tracks()[0].problem, None, "{what}");
+            }
+            std::fs::remove_file(&lrc).unwrap();
+            // a pipe nobody writes to would hold the reader for ever
+            let made = std::process::Command::new("mkfifo").arg(&lrc).status().unwrap();
+            assert!(made.success());
+            // a writer that comes when somebody reads: a pipe that is read shows as its words, not as a hang
+            let pipe = lrc.clone();
+            std::thread::spawn(move || std::fs::write(pipe, LYRICS));
+            read_again(&w, 0);
+            assert_eq!(words(&w), None, "a pipe");
+            std::fs::remove_file(&lrc).unwrap();
+            std::fs::create_dir(&lrc).unwrap();
+            read_again(&w, 0);
+            assert_eq!(words(&w), None, "a folder");
+            std::fs::remove_dir(&lrc).unwrap();
+            // the old way of writing accents
+            std::fs::write(&lrc, b"[00:01.00]Can\xe7\xe3o\n").unwrap();
+            read_again(&w, 0);
+            assert_eq!(words(&w).as_deref(), Some("[00:01.00]Canção\n"));
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_lrc_in_utf_16_or_with_a_capital_in_its_extension_or_through_a_link_is_announced() {
+    let w = world(1);
+    w.context
+        .with_thread_default(|| {
+            let song = w._dir.path().join("t0.wav");
+            let units = || "\u{feff}".encode_utf16().chain(LYRICS.encode_utf16());
+            let little: Vec<u8> = units().flat_map(u16::to_le_bytes).collect();
+            let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
+            for (what, extension, bytes) in [
+                ("UTF-16, the low byte first", "lrc", little.as_slice()),
+                ("UTF-16, the high byte first", "lrc", big.as_slice()),
+                ("a capital", "Lrc", LYRICS.as_bytes()),
+            ] {
+                let lrc = song.with_extension(extension);
+                std::fs::write(&lrc, bytes).unwrap();
+                read_again(&w, 0);
+                assert_eq!(words(&w).as_deref(), Some(LYRICS), "{what}");
+                std::fs::remove_file(&lrc).unwrap();
+            }
+            // half a letter at the end, and nothing but the mark: neither is a problem
+            let lrc = song.with_extension("lrc");
+            std::fs::write(&lrc, [&little[..], b"\n"].concat()).unwrap();
+            read_again(&w, 0);
+            assert!(words(&w).is_some_and(|text| text.starts_with(LYRICS)));
+            std::fs::write(&lrc, b"\xff\xfe").unwrap();
+            read_again(&w, 0);
+            assert_eq!(words(&w), None, "only the mark");
+            std::fs::remove_file(&lrc).unwrap();
+
+            let elsewhere = w._dir.path().join("words.txt");
+            std::os::unix::fs::symlink(&elsewhere, &lrc).unwrap();
+            read_again(&w, 0);
+            assert_eq!(words(&w), None, "a link to nothing");
+            std::fs::write(&elsewhere, LYRICS).unwrap();
+            read_again(&w, 0);
+            assert_eq!(words(&w).as_deref(), Some(LYRICS), "a link");
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_lrc_that_may_not_be_read_is_not_announced_and_is_no_problem() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world(1);
+    w.context
+        .with_thread_default(|| {
+            let lrc = w._dir.path().join("t0.lrc");
+            std::fs::write(&lrc, LYRICS).unwrap();
+            std::fs::set_permissions(&lrc, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::File::open(&lrc).is_ok() {
+                return eprintln!("skipped: who runs this may read every file");
+            }
+            read_again(&w, 0);
+            assert_eq!(words(&w), None);
+            assert_eq!(w.player.tracks()[0].problem, None);
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_song_of_a_cue_sheet_has_the_words_only_when_the_file_is_that_song_alone() {
+    use onda_exclusivo::Span;
+    let w = world(1);
+    w.context
+        .with_thread_default(|| {
+            std::fs::write(w._dir.path().join("t0.lrc"), LYRICS).unwrap();
+            let id = w.player.tracks()[0].id;
+            for (from, to, has) in [(0, None, true), (0, Some(150), false), (150, None, false)] {
+                w.player.update(id, |track| track.cue = Some(Span { from, to }));
+                read_again(&w, 0);
+                assert_eq!(words(&w).is_some(), has, "from {from} to {to:?}");
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_jump_of_some_seconds_is_not_counted_from_zero_when_the_place_is_not_known() {
+    use gstreamer::prelude::Cast;
+    setup();
+    let sink = lost::LostSink::over(&sink().0);
+    let w = world_on(1, sink.clone().upcast());
+    w.context
+        .with_thread_default(|| {
+            w.command("Play");
+            wait(&w.context, 10, "a second and a half has played", || {
+                w.player.position().is_some_and(|p| p > 1_500_000_000)
+            });
+            for by in ["the buttons", "the bus"] {
+                sink.lose(true);
+                assert_eq!(w.player.position(), None, "the place is not known");
+                match by {
+                    "the buttons" => w.player.skip(-1),
+                    _ => {
+                        w.call(mpris::PLAYER, "Seek", Some((-1_000_000i64,).to_variant()))
+                            .unwrap();
+                    }
+                }
+                sink.lose(false);
+                let now = w.player.position();
+                assert!(now.is_some_and(|p| p > 1_400_000_000), "{by}: {now:?}");
+            }
         })
         .unwrap();
 }

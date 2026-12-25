@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use gtk4::gdk_pixbuf::Pixbuf;
+
 /// Where the copies are: `koema-onda/covers` in the user's cache folder.
 pub fn cache_dir() -> PathBuf {
     glib::user_cache_dir().join("koema-onda").join("covers")
@@ -59,7 +61,16 @@ pub fn in_folder(dir: &Path) -> Option<PathBuf> {
     best.map(|(_, path)| path)
 }
 
-/// Keeps `bytes` as a file in `cache` (named by what is in it, so one cover is kept once) and gives its path.
+/// The biggest side of the small copy of a cover, in pixels: twice the place it has in a row of the Fila.
+const SMALL: i32 = 80;
+
+/// Where the small copy of the cover `kept` is, if it could be made.
+pub fn small(kept: &Path) -> PathBuf {
+    kept.with_extension("small.png")
+}
+
+/// Keeps `bytes` as a file in `cache` (named by what is in it, so one cover is kept once), with a small copy
+/// beside it, and gives its path.
 pub fn keep(cache: &Path, bytes: &[u8], extension: &str) -> io::Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
@@ -71,6 +82,16 @@ pub fn keep(cache: &Path, bytes: &[u8], extension: &str) -> io::Result<PathBuf> 
         let part = path.with_extension("part");
         fs::write(&part, bytes)?;
         fs::rename(&part, &path)?;
+    }
+    let small = small(&path);
+    if !small.is_file()
+        && let Ok(picture) = Pixbuf::from_file_at_scale(&path, SMALL, SMALL, true)
+    {
+        // without it the cover itself is drawn
+        let part = small.with_extension("part");
+        if picture.savev(&part, "png", &[]).is_ok() {
+            let _ = fs::rename(&part, &small);
+        }
     }
     Ok(path)
 }

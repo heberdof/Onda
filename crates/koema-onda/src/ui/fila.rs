@@ -3,14 +3,16 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
-use gtk::prelude::*;
+use gtk::{gdk, prelude::*};
 use gtk4 as gtk;
 
 use crate::{
-    failure,
+    cover, failure,
     i18n::{clock, fill, gettext, ngettext},
     player::{Player, State},
     track::Track,
@@ -32,6 +34,8 @@ pub struct FilaPage {
     dirty: Rc<Cell<bool>>,
     player: Player,
     last: Rc<RefCell<Vec<Track>>>,
+    /// The covers in the rows: the songs of an album share one picture, which goes with the last row that has it.
+    covers: Rc<RefCell<HashMap<PathBuf, glib::WeakRef<gdk::Texture>>>>,
     /// Whether the music plays, for the bars of the track that sings.
     playing: Rc<Cell<bool>>,
     /// At the top of the page, large: the track that plays now.
@@ -73,7 +77,13 @@ impl Spotlit {
         root.append(&cover);
         root.append(&words);
         root.set_visible(false);
-        Self { root, cover, title, artist, album }
+        Self {
+            root,
+            cover,
+            title,
+            artist,
+            album,
+        }
     }
 
     fn show(&self, track: Option<&Track>) {
@@ -84,7 +94,11 @@ impl Spotlit {
         }
         match &track.cover {
             Some(path) => self.cover.set_from_file(Some(path)),
-            None => self.cover.set_icon_name(Some(if track.video { "video-x-generic-symbolic" } else { "audio-x-generic-symbolic" })),
+            None => self.cover.set_icon_name(Some(if track.video {
+                "video-x-generic-symbolic"
+            } else {
+                "audio-x-generic-symbolic"
+            })),
         }
         self.title.set_text(&track.title);
         self.artist.set_text(&track.artist);
@@ -219,12 +233,13 @@ impl FilaPage {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let edges = list.clone();
         keys.connect_key_pressed(move |_, key, _, state| {
-            let back = key == gtk::gdk::Key::ISO_Left_Tab || (key == gtk::gdk::Key::Tab && state.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+            let back = key == gdk::Key::ISO_Left_Tab
+                || (key == gdk::Key::Tab && state.contains(gdk::ModifierType::SHIFT_MASK));
             if back {
                 if let Some(first) = edges.row_at_index(0) {
                     first.grab_focus();
                 }
-            } else if key == gtk::gdk::Key::Tab {
+            } else if key == gdk::Key::Tab {
                 let mut last = 0;
                 while edges.row_at_index(last + 1).is_some() {
                     last += 1;
@@ -260,6 +275,7 @@ impl FilaPage {
             dirty: Rc::default(),
             player: player.clone(),
             last: Rc::default(),
+            covers: Rc::default(),
             playing: Rc::default(),
             spotlit,
         };
@@ -306,7 +322,7 @@ impl FilaPage {
     }
 
     /// Draws the list again from the player's Fila.
-    // shortcut: every row is rebuilt at each change, which is slow for tens of thousands of tracks; a list model with recycled rows is the way when the library comes
+    // shortcut: a row is made for every track, which is slow for tens of thousands of them; a list model with recycled rows is the way when the library comes
     pub fn refresh(&self) {
         let tracks = self.player.tracks();
         let current = self.player.current();
@@ -315,18 +331,16 @@ impl FilaPage {
             && !self.dirty.get()
             && self.list.first_child().is_some() == !tracks.is_empty()
         {
-            self.mark_current(current);
             // which one plays is part of the names
             self.name_things();
             return;
         }
-        while let Some(row) = self.list.first_child() {
-            self.list.remove(&row);
-        }
         self.pages
             .set_visible_child_name(if tracks.is_empty() { "vazia" } else { "lista" });
         self.clear.set_sensitive(!tracks.is_empty());
-        let minutes = (tracks.iter().filter_map(|t| t.duration).sum::<u64>() / 60_000_000_000) as u32;
+        let known: u64 = tracks.iter().filter_map(|t| t.duration).sum();
+        // less than a minute is said as one
+        let minutes = (known / 60_000_000_000).max(u64::from(known > 0));
         self.summary.set_text(&if tracks.is_empty() {
             String::new()
         } else {
@@ -334,15 +348,43 @@ impl FilaPage {
             let tracks_text = fill(ngettext("{} faixa", "{} faixas", tracks.len() as u32), &[&count]);
             fill(gettext("{} · {} min"), &[&tracks_text, &minutes.to_string()])
         });
+        // only the rows of the tracks that changed are made again
+        let last = self.last.take();
         for (at, track) in tracks.iter().enumerate() {
-            self.list.append(&row(at, track, Some(at) == current, &self.playing));
+            let old = self.list.row_at_index(at as i32);
+            if old.is_some() && last.get(at) == Some(track) {
+                continue;
+            }
+            if let Some(old) = old {
+                self.list.remove(&old);
+            }
+            let cover = track.cover.as_ref().and_then(|path| self.cover(path));
+            self.list.insert(&row(at, track, cover, &self.playing), at as i32);
+        }
+        while let Some(gone) = self.list.row_at_index(tracks.len() as i32) {
+            self.list.remove(&gone);
         }
         *self.last.borrow_mut() = tracks;
         self.name_things();
     }
 
+    /// The cover at `path`, small, as the rows show it.
+    fn cover(&self, path: &Path) -> Option<gdk::Texture> {
+        let mut covers = self.covers.borrow_mut();
+        if let Some(cover) = covers.get(path).and_then(glib::WeakRef::upgrade) {
+            return Some(cover);
+        }
+        let cover = gdk::Texture::from_filename(cover::small(path))
+            .or_else(|_| gdk::Texture::from_filename(path))
+            .ok()?;
+        covers.retain(|_, cover| cover.upgrade().is_some());
+        covers.insert(path.to_owned(), cover.downgrade());
+        Some(cover)
+    }
+
     /// Names the list and its rows for the screen reader: the list says how many tracks the Fila holds
-    /// and which one plays, each row says its place, its title and whether it plays or does not.
+    /// and which one plays, each row says its place, its title and whether it plays or does not. The row
+    /// that plays, or waits in a pause, is marked too; when nothing plays, none is.
     pub fn name_things(&self) {
         let tracks = self.player.tracks();
         let current = self.player.current();
@@ -350,6 +392,7 @@ impl FilaPage {
         if self.playing.replace(state == State::Playing) != (state == State::Playing) {
             self.wake_the_bars();
         }
+        self.mark_current(current.filter(|_| state != State::Stopped));
         let list_name = if tracks.is_empty() {
             gettext("Fila vazia.")
         } else {
@@ -421,7 +464,11 @@ impl FilaPage {
 
 /// The place at the start of a row: its number, or the bars when it sings.
 fn place_of(row: &gtk::Widget) -> Option<gtk::Stack> {
-    row.downcast_ref::<gtk::ListBoxRow>()?.child()?.first_child()?.downcast().ok()
+    row.downcast_ref::<gtk::ListBoxRow>()?
+        .child()?
+        .first_child()?
+        .downcast()
+        .ok()
 }
 
 fn mark(line: &gtk::Widget, current: bool) {
@@ -435,7 +482,7 @@ fn mark(line: &gtk::Widget, current: bool) {
     }
 }
 
-fn row(at: usize, track: &Track, current: bool, playing: &Rc<Cell<bool>>) -> gtk::ListBoxRow {
+fn row(at: usize, track: &Track, cover: Option<gdk::Texture>, playing: &Rc<Cell<bool>>) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     line.add_css_class("faixa");
     if track.problem.is_some() || track.refusal.is_some() {
@@ -448,11 +495,14 @@ fn row(at: usize, track: &Track, current: bool, playing: &Rc<Cell<bool>>) -> gtk
     slot.add_named(&number, Some("numero"));
     slot.add_named(&super::singing::bars(playing.clone()), Some("cantando"));
     line.append(&slot);
-    mark(line.upcast_ref(), current);
     // the cover, small; a video, or a track without one, says what it is
-    let cover = match &track.cover {
-        Some(path) => gtk::Image::from_file(path),
-        None => gtk::Image::from_icon_name(if track.video { "video-x-generic-symbolic" } else { "audio-x-generic-symbolic" }),
+    let cover = match &cover {
+        Some(cover) => gtk::Image::from_paintable(Some(cover)),
+        None => gtk::Image::from_icon_name(if track.video {
+            "video-x-generic-symbolic"
+        } else {
+            "audio-x-generic-symbolic"
+        }),
     };
     cover.set_pixel_size(40);
     cover.set_overflow(gtk::Overflow::Hidden);
@@ -481,15 +531,6 @@ fn row(at: usize, track: &Track, current: bool, playing: &Rc<Cell<bool>>) -> gtk
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
-    if track.refusal.is_some() && why.is_none() {
-        // the line is cut when the window is narrow: the whole sentence is in the hint
-        artist.set_tooltip_text(Some(&info));
-    }
-    if let Some(technical) = &track.problem {
-        // the technical sentence, for whoever wants it
-        let detail = fill(gettext("Detalhe técnico: {}"), &[technical]);
-        artist.set_tooltip_text(Some(&detail));
-    }
     artist.add_css_class(if track.problem.is_some() || track.refusal.is_some() {
         "aviso-faixa"
     } else {
@@ -512,12 +553,31 @@ fn row(at: usize, track: &Track, current: bool, playing: &Rc<Cell<bool>>) -> gtk
     duration.set_xalign(1.0);
     line.append(&duration);
     // what the row shows is already in its name: the screen reader is not told it again, piece by piece
-    for shown in [number.upcast_ref::<gtk::Widget>(), title.upcast_ref(), artist.upcast_ref(), album.upcast_ref(), duration.upcast_ref()] {
+    for shown in [
+        number.upcast_ref::<gtk::Widget>(),
+        title.upcast_ref(),
+        artist.upcast_ref(),
+        album.upcast_ref(),
+        duration.upcast_ref(),
+    ] {
         // a role and not the hidden state, which the toolkit sets back each time a widget is shown
         shown.set_accessible_role(gtk::AccessibleRole::Presentation);
     }
     let row = gtk::ListBoxRow::new();
     row.set_child(Some(&line));
+    // the line is cut when the window is narrow: the whole sentence is in the hint, and after it the technical
+    // one, for whoever wants it. On the row, and not on its line of 15 pixels, which the pointer misses
+    let technical = track.problem.as_ref();
+    let technical = technical.map(|technical| fill(gettext("Detalhe técnico: {}"), &[technical]));
+    if technical.is_some() || track.refusal.is_some() {
+        // the row's name already says why: only the technical sentence is new to the screen reader
+        let new = technical.as_deref().unwrap_or("");
+        row.update_property(&[gtk::accessible::Property::Description(new)]);
+        let hint: Vec<&str> = std::iter::once(info.as_str())
+            .chain(technical.as_deref())
+            .collect();
+        row.set_tooltip_text(Some(&hint.join("\n")));
+    }
     row.update_property(&[gtk::accessible::Property::Label(&row_name(at, track, None))]);
     row
 }

@@ -25,14 +25,22 @@ Os termos estão em [`GLOSSARY.md`](GLOSSARY.md) e as decisões de projeto em [`
 
 ## Compilar e testar
 
-É preciso: Rust 1.93 ou mais novo; GTK 4.22 ou mais novo; GStreamer 1.24 ou mais novo, com os conjuntos de plugins; a biblioteca do ALSA; gettext; `pkg-config`.
+É preciso: Rust 1.93 ou mais novo; GTK 4.22 ou mais novo; GStreamer 1.24 ou mais novo, com os conjuntos de plugins; a biblioteca do ALSA; SQLite 3.45.3 ou mais novo; gettext; `pkg-config`.
 
 ```
 cargo build --locked
 cargo test --locked
 ```
 
+Se o SQLite do sistema for mais velho que o 3.45.3 (é o caso do Ubuntu 24.04), compile com a cópia que vem no pacote `libsqlite3-sys`. É preciso ter um compilador C, e essa cópia não recebe as correções do sistema:
+
+```
+cargo build --locked -p koema-onda --features bundled-sqlite
+```
+
 Os testes não tocam som, não abrem aparelho de som de verdade e não usam a rede.
+
+Para conferir as licenças das bibliotecas, com o `cargo-deny` e uma lista das aceitas (uma configuração dele): `scripts/conferir-licencas.sh LISTA`.
 
 ## Licença
 
@@ -66,14 +74,22 @@ The terms are in [`GLOSSARY.md`](GLOSSARY.md) and the design decisions in [`docs
 
 ### Building and testing
 
-You need: Rust 1.93 or newer; GTK 4.22 or newer; GStreamer 1.24 or newer, with the plugin sets; the ALSA library; gettext; `pkg-config`.
+You need: Rust 1.93 or newer; GTK 4.22 or newer; GStreamer 1.24 or newer, with the plugin sets; the ALSA library; SQLite 3.45.3 or newer; gettext; `pkg-config`.
 
 ```
 cargo build --locked
 cargo test --locked
 ```
 
+If the system's SQLite is older than 3.45.3 (as on Ubuntu 24.04), build with the copy that comes in the `libsqlite3-sys` crate. It needs a C compiler, and that copy gets none of the system's fixes:
+
+```
+cargo build --locked -p koema-onda --features bundled-sqlite
+```
+
 The tests play no sound, open no real sound device and use no network.
+
+To check the licences of the libraries, with `cargo-deny` and a list of the accepted ones (a configuration of it): `scripts/conferir-licencas.sh LIST`.
 
 ### Licence
 

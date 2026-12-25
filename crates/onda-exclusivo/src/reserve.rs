@@ -9,6 +9,10 @@
 //! `ApplicationName` and `ApplicationDeviceName`. Whoever holds the card owns the name; whoever
 //! wants it asks the owner to release it and, on a yes, takes the name over.
 //!
+//! Onda gets in line for the name **before** it asks. A sound server (WirePlumber) takes a name that
+//! was let go of back at once when nobody is in line: it would then hold a card it has just closed, and
+//! would name it anew (`….2`), which makes the system lose its default output.
+//!
 //! [`reserve`] does the asking; the [`Reservation`] it returns holds the card and answers the
 //! asks of others. The module never connects to a bus: it is handed a connection (or none) and
 //! uses only that one.
@@ -22,16 +26,17 @@
 //! therefore keep iterating it, and a test iterates a private one (never the global one). The
 //! types here are not `Send`.
 //!
-//! No step blocks the thread for long: a holder that does not answer within [`ANSWER_TIMEOUT`]
-//! counts as a refusal, reported as [`Outcome::NoAnswer`]. Only dropping a [`Reservation`] makes a
+//! No step blocks the thread for long: a holder that neither answers within [`ANSWER_TIMEOUT`] nor
+//! lets go of the name within as long again counts as a refusal, reported as [`Outcome::NoAnswer`].
+//! Giving the ask up (dropping the future of [`reserve`]) leaves the line. Only dropping a [`Reservation`] makes a
 //! short synchronous call, to give the name back at once.
 
 use glib::variant::ToVariant;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// How long a holder has to answer a request to release, and to let go of the name after a yes.
+/// How long a holder has to answer a request to release, and then to let go of the name.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_millis(1500);
 
 const BASE_NAME: &str = "org.freedesktop.ReserveDevice1";
@@ -44,10 +49,8 @@ const INTERFACE_XML: &str = r#"<node><interface name="org.freedesktop.ReserveDev
 
 // Flags of `RequestName` and its replies, from the specification of the bus.
 const ALLOW_REPLACEMENT: u32 = 1;
-const DO_NOT_QUEUE: u32 = 4;
 const PRIMARY_OWNER: u32 = 1;
 const IN_QUEUE: u32 = 2;
-const EXISTS: u32 = 3;
 const ALREADY_OWNER: u32 = 4;
 
 /// The bus name for the ALSA card `card`.
@@ -65,11 +68,12 @@ pub fn object_path(card: u32) -> String {
 pub enum Outcome {
     /// The card is Onda's until the value is dropped, released, or an [`Event`] says otherwise.
     Held(Reservation),
-    /// The holder refused to let go of the card (or is not a holder this protocol can ask).
-    Busy,
+    /// The holder refused to let go of the card (or is not a holder this protocol can ask). The text,
+    /// for a log, says who it is, what it answered, and how long that took.
+    Busy(String),
     /// The holder did not answer, or did not let go of the name after saying yes, in time. It
-    /// counts as a refusal.
-    NoAnswer,
+    /// counts as a refusal. The text is as in [`Outcome::Busy`].
+    NoAnswer(String),
     /// The caller has no bus: no reservation was made, which is not an error.
     NoBus,
     /// The bus failed in another way (the text says how); no reservation was made.
@@ -91,6 +95,7 @@ struct State {
     playing: Cell<bool>,
     held: Cell<bool>,
     acquired: Cell<bool>,
+    since: Cell<Instant>,
 }
 
 /// The card, held through the sound server's protocol. Dropping it gives the name back, so that
@@ -121,6 +126,11 @@ impl Reservation {
         self.state.held.get()
     }
 
+    /// How long ago the card became Onda's.
+    pub fn held_for(&self) -> Duration {
+        self.state.since.get().elapsed()
+    }
+
     /// The bus name this reservation holds.
     pub fn name(&self) -> &str {
         &self.name
@@ -132,9 +142,9 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        if self.state.held.replace(false) {
-            let _ = release_name_sync(&self.bus, &self.name);
-        }
+        self.state.held.set(false);
+        // held or not: Onda may be in line for the name, and must not get it later
+        let _ = release_name_sync(&self.bus, &self.name);
         if let Some(id) = self.registration.take() {
             let _ = self.bus.unregister_object(id);
         }
@@ -194,6 +204,7 @@ pub async fn reserve(
         playing: Cell::new(false),
         held: Cell::new(false),
         acquired: Cell::new(false),
+        since: Cell::new(Instant::now()),
     });
     let on_event: Rc<dyn Fn(Event)> = Rc::new(on_event);
     let context = glib::MainContext::ref_thread_default();
@@ -281,49 +292,52 @@ pub async fn reserve(
         ));
     }
 
-    let outcome = acquire(&bus, &name, &path, priority, &state).await;
-    match outcome {
+    // made before the card is had: whatever ends the ask, dropping this leaves nothing on the bus
+    let reservation = Reservation {
+        bus,
+        name,
+        state,
+        registration: Some(registration),
+        _signals: signals,
+    };
+    match acquire(&reservation, &path, priority).await {
         Ok(()) => {
-            state.held.set(true);
-            Outcome::Held(Reservation {
-                bus,
-                name,
-                state,
-                registration: Some(registration),
-                _signals: signals,
-            })
+            reservation.state.held.set(true);
+            reservation.state.since.set(Instant::now());
+            Outcome::Held(reservation)
         }
-        Err(not_held) => {
-            let _ = bus.unregister_object(registration);
-            not_held
-        }
+        Err(not_held) => not_held,
     }
 }
 
-/// The steps of getting the name: take it if free, else ask the owner to release and take it over.
-async fn acquire(
-    bus: &gio::DBusConnection,
-    name: &str,
-    path: &str,
-    priority: i32,
-    state: &State,
-) -> Result<(), Outcome> {
+/// The steps of getting the name: get in line for it, and if somebody has it ask them to let go.
+async fn acquire(reservation: &Reservation, path: &str, priority: i32) -> Result<(), Outcome> {
+    let Reservation { bus, name, state, .. } = reservation;
     let failed = |e: glib::Error| Outcome::Failed(e.to_string());
-    match request_name(bus, name, ALLOW_REPLACEMENT | DO_NOT_QUEUE)
-        .await
-        .map_err(failed)?
-    {
+    match request_name(bus, name, ALLOW_REPLACEMENT).await.map_err(failed)? {
         PRIMARY_OWNER | ALREADY_OWNER => return Ok(()),
-        EXISTS => {}
+        IN_QUEUE => {}
         other => {
             return Err(Outcome::Failed(format!(
                 "unexpected reply {other} to RequestName"
             )));
         }
     }
+    let start = Instant::now();
+    let Some(holder) = ask_the_bus::<(String,)>(bus, "GetNameOwner", name).await else {
+        // let go of in between: the name comes to the first in line
+        return if had_in_time(state).await {
+            Ok(())
+        } else {
+            Err(Outcome::NoAnswer(format!(
+                "{name}: nobody has it, and it did not come"
+            )))
+        };
+    };
+    let holder = holder.0;
     let asked = bus
         .call_future(
-            Some(name),
+            Some(&holder),
             path,
             BASE_NAME,
             "RequestRelease",
@@ -333,32 +347,65 @@ async fn acquire(
             ANSWER_TIMEOUT.as_millis() as i32,
         )
         .await;
-    match asked {
-        Ok(reply) if reply.get::<(bool,)>() == Some((true,)) => {}
-        Ok(_) => return Err(Outcome::Busy),
-        Err(e) if e.matches(gio::IOErrorEnum::TimedOut) => return Err(Outcome::NoAnswer),
-        // the owner does not speak the protocol, or went away mid-ask: the card is not ours to take
-        Err(_) => return Err(Outcome::Busy),
-    }
-    // the holder said yes: it lets go of the name, and we take it over (queued, in case it is slow)
-    match request_name(bus, name, ALLOW_REPLACEMENT).await.map_err(failed)? {
-        PRIMARY_OWNER | ALREADY_OWNER => Ok(()),
-        IN_QUEUE => {
-            // shortcut: polls the signal's flag every 10 ms, bounded by ANSWER_TIMEOUT; fine for one wait per reservation
-            let mut waited = Duration::ZERO;
-            while !state.acquired.get() && waited < ANSWER_TIMEOUT {
-                glib::timeout_future(Duration::from_millis(10)).await;
-                waited += Duration::from_millis(10);
-            }
-            if state.acquired.get() {
-                Ok(())
-            } else {
-                let _ = release_name_sync(bus, name); // leave the queue
-                Err(Outcome::NoAnswer)
-            }
+    let (answer, refused) = match asked {
+        Ok(reply) if reply.get::<(bool,)>() == Some((true,)) => {
+            ("it answered yes, and did not let go".to_owned(), false)
         }
-        other => Err(Outcome::Failed(format!(
-            "unexpected reply {other} to RequestName"
-        ))),
+        Ok(_) => ("it answered no".to_owned(), true),
+        // a holder that is only slow may still let go
+        Err(e) if e.matches(gio::IOErrorEnum::TimedOut) => ("it did not answer".to_owned(), false),
+        // the holder does not speak the protocol, or went away mid-ask
+        Err(e) => (format!("it could not be asked ({e})"), true),
+    };
+    if state.acquired.get() || (!refused && had_in_time(state).await) {
+        return Ok(());
     }
+    let took = start.elapsed().as_millis();
+    let process = match ask_the_bus::<(u32,)>(bus, "GetConnectionUnixProcessID", &holder).await {
+        Some((id,)) => {
+            let program = std::fs::read_to_string(format!("/proc/{id}/comm")).unwrap_or_default();
+            format!("process {id} {}", program.trim())
+        }
+        None => "gone".to_owned(),
+    };
+    let said = format!(
+        "{name} is held by {holder} ({}): {answer}, {took} ms",
+        process.trim()
+    );
+    Err(if refused {
+        Outcome::Busy(said)
+    } else {
+        Outcome::NoAnswer(said)
+    })
+}
+
+/// A question to the bus itself about a name; `None` when it has no answer.
+async fn ask_the_bus<T: glib::variant::FromVariant>(
+    bus: &gio::DBusConnection,
+    method: &str,
+    name: &str,
+) -> Option<T> {
+    bus.call_future(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        method,
+        Some(&(name,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        ANSWER_TIMEOUT.as_millis() as i32,
+    )
+    .await
+    .ok()?
+    .get()
+}
+
+/// Whether the name Onda is in line for comes to it within [`ANSWER_TIMEOUT`].
+async fn had_in_time(state: &State) -> bool {
+    // shortcut: polls the signal's flag every 10 ms, bounded by ANSWER_TIMEOUT; fine for one wait per reservation
+    let start = Instant::now();
+    while !state.acquired.get() && start.elapsed() < ANSWER_TIMEOUT {
+        glib::timeout_future(Duration::from_millis(10)).await;
+    }
+    state.acquired.get()
 }

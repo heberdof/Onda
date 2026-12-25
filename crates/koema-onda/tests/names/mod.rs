@@ -48,7 +48,9 @@ fn has_text(widget: &impl IsA<gtk::Widget>, property: c_int, expected: &str) -> 
 pub fn is_presentation(widget: &impl IsA<gtk::Widget>) -> bool {
     let accessible = widget.upcast_ref::<gtk::Widget>().as_ptr() as *mut gtk::ffi::GtkAccessible;
     // SAFETY: as above.
-    unsafe { gtk::ffi::gtk_test_accessible_has_role(accessible, gtk::ffi::GTK_ACCESSIBLE_ROLE_PRESENTATION) != 0 }
+    unsafe {
+        gtk::ffi::gtk_test_accessible_has_role(accessible, gtk::ffi::GTK_ACCESSIBLE_ROLE_PRESENTATION) != 0
+    }
 }
 
 /// Whether the widget has any accessible label at all.

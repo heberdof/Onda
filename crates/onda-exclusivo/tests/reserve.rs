@@ -139,7 +139,7 @@ fn a_holder_that_refuses_is_not_asked_again() {
         let (me, probe) = (bus.connect(), bus.connect());
         let (_, on_event) = collector();
         let outcome = context.block_on(reserve::reserve(Some(&me), 4004, "Onda", 10, on_event));
-        assert!(matches!(outcome, Outcome::Busy), "{outcome:?}");
+        assert!(matches!(outcome, Outcome::Busy(_)), "{outcome:?}");
         assert_eq!(fake.asked.borrow().len(), 1, "it does not insist");
         let name = reserve::bus_name(4004);
         assert_eq!(
@@ -162,9 +162,9 @@ fn a_holder_that_does_not_answer_counts_as_a_refusal() {
         let (_, on_event) = collector();
         let start = std::time::Instant::now();
         let outcome = context.block_on(reserve::reserve(Some(&me), 4005, "Onda", 10, on_event));
-        assert!(matches!(outcome, Outcome::NoAnswer), "{outcome:?}");
+        assert!(matches!(outcome, Outcome::NoAnswer(_)), "{outcome:?}");
         assert!(
-            start.elapsed() < reserve::ANSWER_TIMEOUT * 2,
+            start.elapsed() < reserve::ANSWER_TIMEOUT * 3,
             "it gave up in time"
         );
         assert_eq!(
@@ -425,4 +425,79 @@ fn the_barrier_leaves_no_session_bus() {
             )
         });
     assert!(line.to_lowercase().contains("could not connect"), "{line}");
+}
+
+/// A server that is slow lets go after the time it had to answer: the card is had all the same.
+#[test]
+fn a_holder_that_lets_go_late_still_gives_the_card() {
+    scene("late", |context, bus| {
+        let fake = std::rc::Rc::new(Fake::start(bus, 4010, Answer::Silence));
+        let me = bus.connect();
+        let late = fake.clone();
+        context.spawn_local(async move {
+            glib::timeout_future(reserve::ANSWER_TIMEOUT + std::time::Duration::from_millis(300)).await;
+            late.let_go_late(4010);
+        });
+        let (_, on_event) = collector();
+        let outcome = context.block_on(reserve::reserve(Some(&me), 4010, "Onda", 10, on_event));
+        assert!(matches!(outcome, Outcome::Held(_)), "{outcome:?}");
+    });
+}
+
+/// What is told of an ask that failed: who had the card, what it answered, and how long that took.
+#[test]
+fn an_ask_that_fails_says_who_had_the_card_and_what_it_answered() {
+    scene("told", |context, bus| {
+        let fake = Fake::start(bus, 4011, Answer::No);
+        let me = bus.connect();
+        let holder = fake.conn.unique_name().unwrap().to_string();
+        let ask = || {
+            let (_, on_event) = collector();
+            context.block_on(reserve::reserve(Some(&me), 4011, "Onda", 10, on_event))
+        };
+        let Outcome::Busy(said) = ask() else { panic!() };
+        fake.answer.set(Answer::Silence);
+        let Outcome::NoAnswer(silent) = ask() else {
+            panic!()
+        };
+        let process = format!("process {}", std::process::id());
+        for (said, answer) in [(&said, "it answered no"), (&silent, "it did not answer")] {
+            for part in [&reserve::bus_name(4011), &holder, &process, answer, " ms"] {
+                assert!(said.contains(part), "{part:?} in {said:?}");
+            }
+        }
+    });
+}
+
+/// An ask nobody waits for any more leaves nothing behind: not the line for the name, not the object.
+#[test]
+fn an_ask_given_up_leaves_the_line() {
+    scene("given-up", |context, bus| {
+        let fake = Fake::start(bus, 4012, Answer::Silence);
+        let (me, probe) = (bus.connect(), bus.connect());
+        let (_, on_event) = collector();
+        let mine = me.clone();
+        let first = context.spawn_local(async move {
+            reserve::reserve(Some(&mine), 4012, "Onda", 10, on_event).await;
+        });
+        let start = std::time::Instant::now();
+        while fake.asked.borrow().is_empty() {
+            assert!(start.elapsed().as_secs() < 5, "the server was never asked");
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        first.abort();
+        drop(first); // the ask itself goes with the last handle to it
+        while context.iteration(false) {}
+        fake.let_go_late(4012);
+        assert_eq!(
+            owner(&probe, &reserve::bus_name(4012)),
+            fake.conn.unique_name().map(|n| n.to_string()),
+            "the server takes the card back: nobody is in line"
+        );
+        fake.answer.set(Answer::Yes);
+        let (_, on_event) = collector();
+        let again = context.block_on(reserve::reserve(Some(&me), 4012, "Onda", 10, on_event));
+        assert!(matches!(again, Outcome::Held(_)), "{again:?}");
+    });
 }

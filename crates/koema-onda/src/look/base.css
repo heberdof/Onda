@@ -189,7 +189,7 @@
   color: @koema_text;
 }
 
-.koema-onda .sidebar-pages row:focus-visible {
+.koema-onda .sidebar-pages row:focus:focus-visible {
   outline-offset: -2px;
 }
 

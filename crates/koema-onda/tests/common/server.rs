@@ -66,6 +66,24 @@ pub enum Answer {
     Silence,
 }
 
+/// Lets go of the name and, as the real one does (WirePlumber), takes it back at once if nobody is in line
+/// for it. How many times it took it back.
+fn let_go(conn: &gio::DBusConnection, name: &str) -> u32 {
+    conn.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "ReleaseName",
+        Some(&(name,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        1000,
+        None::<&gio::Cancellable>,
+    )
+    .unwrap();
+    u32::from(request_name(conn, name, 1 | 4) == 1)
+}
+
 /// A make-believe sound server: owns the name of one card, answers `RequestRelease` as told,
 /// and takes the name back when somebody else gives it up.
 pub struct Fake {
@@ -81,6 +99,12 @@ pub struct Fake {
 }
 
 impl Fake {
+    /// Lets go of the card by itself, without a word: an answer that comes too late. Whether somebody
+    /// was in line for it; if not, the server has it again without having seen it go.
+    pub fn let_go_late(&self, card: u32) -> bool {
+        let_go(&self.conn, &format!("org.freedesktop.ReserveDevice1.Audio{card}")) == 0
+    }
+
     /// Connects and owns the reservation name of `card` (the flags the real one uses: it allows
     /// replacement, and does not queue).
     pub fn start(bus: &Bus, card: u32, answer: Answer) -> Self {
@@ -103,6 +127,7 @@ impl Fake {
         let interface = info.lookup_interface("org.freedesktop.ReserveDevice1").unwrap();
         let registration = {
             let (answer, asked, silent, name) = (answer.clone(), asked.clone(), silent.clone(), name.clone());
+            let retaken = retaken.clone();
             conn.register_object(&path, &interface)
                 .method_call(move |c, _, _, _, _, params, invocation| {
                     let priority = params.get::<(i32,)>().unwrap().0;
@@ -111,19 +136,7 @@ impl Fake {
                         Answer::No => invocation.return_value(Some(&(false,).to_variant())),
                         Answer::Silence => silent.borrow_mut().push(invocation),
                         Answer::Yes => {
-                            // lets go of the name, then says yes
-                            c.call_sync(
-                                Some("org.freedesktop.DBus"),
-                                "/org/freedesktop/DBus",
-                                "org.freedesktop.DBus",
-                                "ReleaseName",
-                                Some(&(name.as_str(),).to_variant()),
-                                None,
-                                gio::DBusCallFlags::NONE,
-                                1000,
-                                None::<&gio::Cancellable>,
-                            )
-                            .unwrap();
+                            retaken.set(retaken.get() + let_go(&c, &name));
                             invocation.return_value(Some(&(true,).to_variant()));
                         }
                     }

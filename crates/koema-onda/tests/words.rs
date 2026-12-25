@@ -157,3 +157,30 @@ fn every_word_of_the_code_is_in_english_and_spanish_and_they_translate() {
     assert_eq!(plural("es", 1), "{} pista");
     assert_eq!(plural("es", 2), "{} pistas");
 }
+
+#[test]
+fn the_spanish_writes_video_with_no_accent_and_equipo_for_the_computer() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let po = std::fs::read_to_string(root.join("../../po/es.po")).unwrap();
+    let desktop = std::fs::read_to_string(root.join("data/org.koema.Onda.desktop")).unwrap();
+    // what is translated is all that is not the Portuguese, over as many lines as it takes
+    let mut spanish = String::new();
+    let mut translated = false;
+    for line in po.lines() {
+        translated = line.starts_with("msgstr") || (translated && line.starts_with('"'));
+        if translated {
+            spanish += line;
+            spanish.push('\n');
+        }
+    }
+    let said = desktop.lines().filter(|line| line.contains("[es]="));
+    let spanish = spanish.lines().chain(said).map(str::to_lowercase);
+    let wrong: Vec<String> = spanish
+        .filter(|line| {
+            ["vídeo", "ordenador", "computador"]
+                .iter()
+                .any(|word| line.contains(word))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

@@ -114,3 +114,74 @@ pub fn write_pcm(path: &Path, rate: u32, channels: u16, bits: u16, frames: u32) 
     bytes.extend(data);
     std::fs::write(path, bytes).unwrap();
 }
+
+/// Gives a `.dsf` written by `write_dsf` its tags: an ID3v2.3 block after the sound, named in the header.
+pub fn tag_dsf(path: &Path, title: &str, artist: &str, album: &str) {
+    let mut frames = Vec::new();
+    for (id, text) in [(b"TIT2", title), (b"TPE1", artist), (b"TALB", album)] {
+        frames.extend(id);
+        frames.extend((text.len() as u32 + 1).to_be_bytes());
+        frames.extend([0, 0, 3]); // no flags; the text is UTF-8
+        frames.extend(text.as_bytes());
+    }
+    // the size of the block is written with seven bits to a byte
+    let size = frames.len() as u32;
+    let mut file = std::fs::read(path).unwrap();
+    let at = file.len() as u64;
+    file.extend(b"ID3\x03\0\0");
+    file.extend([21, 14, 7, 0].map(|shift| (size >> shift) as u8 & 0x7F));
+    file.extend(frames);
+    let total = file.len() as u64;
+    file[12..20].copy_from_slice(&total.to_le_bytes());
+    file[20..28].copy_from_slice(&at.to_le_bytes());
+    std::fs::write(path, file).unwrap();
+}
+
+fn chunk(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
+    out.extend(id);
+    out.extend((body.len() as u64).to_be_bytes());
+    out.extend(body);
+    if body.len() % 2 == 1 {
+        out.push(0);
+    }
+}
+
+/// A `.dff` file (DSDIFF): the bytes of the channels interleaved one by one, first bit in bit 7.
+pub fn write_dff(path: &Path, sound: &[Vec<u8>], rate: u32) {
+    let channels = sound.len();
+    let mut prop = b"SND ".to_vec();
+    chunk(&mut prop, b"FS  ", &rate.to_be_bytes());
+    let mut chnl = (channels as u16).to_be_bytes().to_vec();
+    for id in [b"SLFT", b"SRGT"].iter().take(channels) {
+        chnl.extend(*id);
+    }
+    chunk(&mut prop, b"CHNL", &chnl);
+    let mut cmpr = b"DSD \x0enot compressed".to_vec();
+    cmpr.push(0);
+    chunk(&mut prop, b"CMPR", &cmpr);
+    let mut body = b"DSD ".to_vec();
+    chunk(&mut body, b"FVER", &0x0105_0000u32.to_be_bytes());
+    chunk(&mut body, b"PROP", &prop);
+    let data: Vec<u8> = (0..sound[0].len())
+        .flat_map(|i| sound.iter().map(move |ch| ch[i]))
+        .collect();
+    chunk(&mut body, b"DSD ", &data);
+    let mut file = Vec::new();
+    chunk(&mut file, b"FRM8", &body);
+    std::fs::write(path, file).unwrap();
+}
+
+/// Gives a `.dff` written by `write_dff` the title and artist of its own format (the `DIIN` chunk).
+pub fn tag_dff(path: &Path, title: &str, artist: &str) {
+    let mut info = Vec::new();
+    for (id, text) in [(b"DIAR", artist), (b"DITI", title)] {
+        let mut body = (text.len() as u32).to_be_bytes().to_vec();
+        body.extend(text.as_bytes());
+        chunk(&mut info, id, &body);
+    }
+    let mut file = std::fs::read(path).unwrap();
+    chunk(&mut file, b"DIIN", &info);
+    let size = file.len() as u64 - 12;
+    file[4..12].copy_from_slice(&size.to_be_bytes());
+    std::fs::write(path, file).unwrap();
+}

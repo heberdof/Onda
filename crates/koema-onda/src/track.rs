@@ -15,12 +15,17 @@ pub struct Track {
     pub duration: Option<u64>,
     /// A copy of the cover in Onda's own cache folder, when the file or its folder has one.
     pub cover: Option<PathBuf>,
+    /// The words of the song with their times, as the `.lrc` file beside it has them.
+    pub lyrics: Option<std::sync::Arc<str>>,
     /// What the codec and the stream are, for the screen ("FLAC · 44,1 kHz").
     pub format: String,
     /// Why this track does not play, once it has been tried.
     pub problem: Option<String>,
     /// What kind of failure `problem` is, once the reader has looked into it (the window says it in plain words).
     pub failure: Option<crate::failure::Failure>,
+    /// Whether `problem` is only the exclusive mode's, which could not read the file its own way: it is
+    /// forgotten when that mode is turned off, because the shared mode may play the file.
+    pub only_exclusive: bool,
     /// Why the exclusive mode's device does not take it, once it has been tried there. The shared mode
     /// plays it all the same, so this does not make it skip like `problem` does.
     pub refusal: Option<String>,
@@ -32,7 +37,19 @@ pub struct Track {
     /// Whether the file has been read (what it is, or why it does not play). Until then `video` is
     /// only a guess from the name.
     pub read: bool,
+    /// The stretch of the file this track is, when it is one song of a cue sheet (the title, the artist
+    /// and the length are then the sheet's, not the file's).
+    pub cue: Option<onda_exclusivo::Span>,
 }
+
+/// A time in 75ths of a second as nanoseconds, to the nearest.
+pub fn nanos_of(units: u64) -> u64 {
+    ((u128::from(units) * 1_000_000_000 * 2 + u128::from(onda_exclusivo::UNITS_PER_SECOND))
+        / (2 * u128::from(onda_exclusivo::UNITS_PER_SECOND))) as u64
+}
+
+/// Less sound than this (in nanoseconds) is none: it is what rounding a time to a frame may leave.
+pub const NOTHING: u64 = 1_000_000;
 
 impl Track {
     /// A track known only by its file: the title is the file's name until the tags are read.
@@ -49,14 +66,46 @@ impl Track {
             album: String::new(),
             duration: None,
             cover: None,
+            lyrics: None,
             format: String::new(),
             problem: None,
             failure: None,
+            only_exclusive: false,
             refusal: None,
             sound: None,
             video: crate::scan::is_video(path),
             read: false,
+            cue: None,
         }
+    }
+
+    /// Where the track starts in its file, in nanoseconds (0 unless it is a song of a cue sheet).
+    pub fn start_nanos(&self) -> u64 {
+        self.cue.map_or(0, |span| nanos_of(span.from))
+    }
+
+    /// Where the track ends in its file, when that is before the end of the file.
+    pub fn end_nanos(&self) -> Option<u64> {
+        self.cue.and_then(|span| span.to).map(nanos_of)
+    }
+
+    /// The file of this song of a cue sheet turned out to hold `length` nanoseconds of sound: the song is
+    /// no longer than what is left of it from its start, and does not play when nothing is left.
+    pub fn fit(&mut self, length: u64) {
+        let start = self.start_nanos();
+        if start + NOTHING >= length {
+            self.duration = None;
+            self.problem = Some("the song starts after the end of the sound".to_owned());
+            self.failure = Some(crate::failure::Failure::PastEnd);
+        } else {
+            self.duration = Some(self.end_nanos().map_or(length, |end| end.min(length)) - start);
+        }
+    }
+
+    /// Whether `next` goes on in the same file from where this track ends: the two are songs of one
+    /// sheet that follow each other, so the sound need not stop between them.
+    pub fn continues_into(&self, next: &Track) -> bool {
+        self.path == next.path && matches!((self.cue, next.cue), (Some(a), Some(b)) if a.to == Some(b.from))
     }
 
     /// The `file://` address GStreamer and MPRIS take.

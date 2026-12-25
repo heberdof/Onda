@@ -61,7 +61,13 @@ pub struct Light {
 
 /// The sky, `width` by `height` pixels, opaque, three bytes a pixel (red, green, blue): `background`
 /// with each light laid over it, at `strength` at its heart.
-pub fn sky(width: usize, height: usize, background: (f32, f32, f32), lights: &[Light], strength: f32) -> Vec<u8> {
+pub fn sky(
+    width: usize,
+    height: usize,
+    background: (f32, f32, f32),
+    lights: &[Light],
+    strength: f32,
+) -> Vec<u8> {
     let noise = tile();
     let mut bytes = vec![0u8; width * height * 3];
     for (y, line) in bytes.chunks_exact_mut(width * 3).enumerate() {
@@ -134,7 +140,10 @@ mod tests {
         let reds: Vec<f32> = line.chunks(3).map(|p| f32::from(p[0])).collect();
         let mean = reds.iter().sum::<f32>() / reds.len() as f32;
         assert!((mean - 52.3).abs() < 0.08, "{mean}");
-        assert!(reds.iter().all(|&v| (51.0..=54.0).contains(&v)), "the noise is a step at most");
+        assert!(
+            reds.iter().all(|&v| (51.0..=54.0).contains(&v)),
+            "the noise is a step at most"
+        );
     }
 
     #[test]

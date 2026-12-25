@@ -2,7 +2,14 @@
 //! sound, bus and screen; a sink that keeps the samples; files the tests make themselves.
 #![allow(dead_code)]
 
+#[path = "../../../onda-exclusivo/tests/die_with_parent/mod.rs"]
+pub mod die_with_parent;
 pub mod formats;
+#[path = "../../../onda-exclusivo/tests/holding/mod.rs"]
+pub mod holding;
+pub mod lost;
+#[path = "../../../onda-exclusivo/tests/private_root/mod.rs"]
+pub mod private_root;
 pub mod refused;
 pub mod server;
 
@@ -16,39 +23,19 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gtk4 as gtk;
 
+use die_with_parent::SpawnTied as _;
+
 static BARRIER: Once = Once::new();
 
 /// The folder of this test binary's private files (configuration, runtime, home): one per process,
 /// removed when the process ends.
 pub fn barrier_root() -> PathBuf {
-    std::env::temp_dir().join(format!("onda-test-{}", std::process::id()))
+    private_root::root()
 }
 
-extern "C" fn remove_barrier_root() {
-    let _ = std::fs::remove_dir_all(barrier_root());
-}
-
-/// Removes what test binaries ended from outside left (killed by a time limit, so `exit` never ran
-/// and neither did [`remove_barrier_root`]): every such folder whose number is no running process.
-fn remove_leftover_roots() {
-    // without /proc every process would look gone
-    if !Path::new("/proc/self").exists() {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let pid = (name.to_str())
-            .and_then(|name| name.strip_prefix("onda-test-"))
-            .and_then(|pid| pid.parse::<u32>().ok());
-        if pid.is_some_and(|pid| !Path::new("/proc").join(pid.to_string()).exists()) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-}
-
-unsafe extern "C" {
-    fn atexit(callback: extern "C" fn()) -> i32;
+/// The private runtime folder, where the private display has its socket.
+fn runtime_folder() -> PathBuf {
+    private_root::sockets().join("run")
 }
 
 /// The environment of a child process of a test (the private bus, the private display): the same
@@ -64,7 +51,7 @@ pub fn barrier_env() -> Vec<(&'static str, String)> {
         ("XDG_DATA_HOME", at("data")),
         ("XDG_CACHE_HOME", at("cache")),
         ("XDG_STATE_HOME", at("state")),
-        ("XDG_RUNTIME_DIR", at("run")),
+        ("XDG_RUNTIME_DIR", runtime_folder().to_string_lossy().into_owned()),
         ("HOME", at("home")),
     ];
     // a child process lets GStreamer choose the processor's decoders, as this process does
@@ -129,16 +116,15 @@ pub fn file_device() -> (String, PathBuf) {
 
 pub fn setup() {
     BARRIER.call_once(|| {
-        remove_leftover_roots();
+        // SAFETY: this runs once, first, before any thread of the test reads the environment.
+        let shared = unsafe { private_root::make() };
         let root = barrier_root();
-        // the test harness leaves through `exit`, which runs this: nothing stays in the temporary folder
-        // SAFETY: the callback only removes a folder.
-        unsafe { atexit(remove_barrier_root) };
-        for dir in ["config", "data", "cache", "state", "run", "home"] {
+        for dir in ["config", "data", "cache", "state", "home"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
+        std::fs::create_dir(runtime_folder()).unwrap();
         std::fs::set_permissions(
-            root.join("run"),
+            runtime_folder(),
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
@@ -173,7 +159,7 @@ pub fn setup() {
                 std::env::remove_var(name);
             }
             // the one thing kept between runs, in this one named place: the list of GStreamer's plugins
-            std::env::set_var("GST_REGISTRY_1_0", std::env::temp_dir().join("onda-tests-gst-registry"));
+            std::env::set_var("GST_REGISTRY_1_0", shared.join("onda-tests-gst-registry"));
         }
         gst::init().unwrap();
         // the one way to let a card decode: by hand, to see what it does (see `card_decoder.rs`)
@@ -194,6 +180,9 @@ pub struct Chunk {
     pub frames: usize,
     /// First channel, as signed 16-bit samples.
     pub left: Vec<i16>,
+    /// Received while the sink was only prerolling: it was never played if the pipeline was flushed
+    /// before it went on (as a real sink holds such a buffer and throws it away).
+    pub held: bool,
 }
 
 pub const RATE: i32 = 44100;
@@ -226,19 +215,30 @@ pub fn sink() -> (gst::Element, Capture) {
     let capture = Capture::default();
     let keep = capture.0.clone();
     let fake = bin.by_name("keep").unwrap();
+    let pad_owner = fake.clone();
     // the time of each buffer on the pipeline's clock (its running time), so that a joint between
     // two tracks, where the time of the file starts again, can be told from a gap
     let segment: Arc<Mutex<Option<gst::FormattedSegment<gst::ClockTime>>>> = Arc::default();
     fake.static_pad("sink").unwrap().add_probe(
-        gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM,
+        gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::EVENT_FLUSH,
         move |_, info| {
             match &info.data {
                 Some(gst::PadProbeData::Event(event)) => {
                     if let gst::EventView::Segment(s) = event.view() {
                         *segment.lock().unwrap() = s.segment().clone().downcast::<gst::ClockTime>().ok();
                     }
+                    if matches!(event.view(), gst::EventView::FlushStop(_)) {
+                        keep.lock().unwrap().retain(|chunk| !chunk.held);
+                    }
                 }
                 Some(gst::PadProbeData::Buffer(buffer)) => {
+                    let playing = pad_owner.current_state() == gst::State::Playing;
+                    if playing {
+                        keep.lock()
+                            .unwrap()
+                            .iter_mut()
+                            .for_each(|chunk| chunk.held = false);
+                    }
                     let map = buffer.map_readable().unwrap();
                     let left: Vec<i16> = map
                         .as_slice()
@@ -254,6 +254,7 @@ pub fn sink() -> (gst::Element, Capture) {
                         duration: buffer.duration().map(|t| t.nseconds()),
                         frames: left.len(),
                         left,
+                        held: !playing,
                     });
                 }
                 _ => {}
@@ -618,9 +619,8 @@ impl Broadway {
     /// `number` is the display (`:number`), which is only a name in this process's private runtime
     /// folder; the port is a free one on the loopback, asked of the system.
     pub fn start(number: u32) -> Self {
-        let socket = barrier_root()
-            .join("run")
-            .join(format!("broadway{}.socket", number + 1));
+        let socket = runtime_folder().join(format!("broadway{}.socket", number + 1));
+        private_root::assert_socket_fits(&socket);
         for _ in 0..20 {
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))
                 .unwrap()
@@ -640,7 +640,7 @@ impl Broadway {
                 ])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .spawn()
+                .spawn_tied()
                 .expect("gtk4-broadwayd starts");
             // ready when its socket is there; if it ended first, the port was taken in between
             let end = Instant::now() + Duration::from_secs(10);
@@ -663,7 +663,8 @@ impl Broadway {
 
     /// Points this process's GTK at it. Called before GTK starts.
     pub fn use_in_this_process(&self) {
-        // SAFETY: the test is single-threaded here, before GTK starts.
+        // SAFETY: before GTK starts; the only other thread of the helpers (the one that starts
+        // services) is idle and reads no variable.
         unsafe {
             std::env::set_var("GDK_BACKEND", "broadway");
             std::env::set_var("BROADWAY_DISPLAY", &self.display);
@@ -678,6 +679,36 @@ impl Drop for Broadway {
     }
 }
 
+/// A real program a test started, ended by its number when this is dropped.
+pub struct Running(std::process::Child);
+
+impl Running {
+    /// The one place a test starts the program.
+    pub fn start(command: &mut std::process::Command) -> Self {
+        Self(command.spawn_tied().expect("the program starts"))
+    }
+}
+
+impl std::ops::Deref for Running {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Running {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A private D-Bus bus: a `dbus-daemon` of its own, with no service activation, that nothing of the
 /// owner's session can reach. Gone when this is dropped.
 pub struct Bus {
@@ -688,13 +719,9 @@ pub struct Bus {
 
 impl Bus {
     pub fn start(name: &str) -> Self {
-        // the socket goes to a short folder of its own: a socket path holds 107 bytes
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("onda-bus-{}-{name}{number}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let config = dir.join("bus.conf");
+        let dir = private_root::socket_folder();
+        private_root::assert_socket_fits(&dir.join("bus"));
+        let config = dir.join(format!("{name}.conf"));
         std::fs::write(
             &config,
             format!(
@@ -722,7 +749,7 @@ impl Bus {
             .arg("--print-address=1")
             .arg(format!("--config-file={}", config.display()))
             .stdout(std::process::Stdio::piped())
-            .spawn()
+            .spawn_tied()
             .expect("dbus-daemon is installed");
         let mut address = String::new();
         std::io::BufRead::read_line(

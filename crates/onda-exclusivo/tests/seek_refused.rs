@@ -15,7 +15,8 @@ use std::time::Duration;
 
 /// A pipe named `name` in `dir`. The two first times it is opened to read, only the first sixteen bytes
 /// of `content` are given (the player looks at the head of a file, twice, before it reads it); the
-/// next time, all of it. A reader never finds what an earlier one left in the pipe.
+/// next time, all of it. Each reader gets a pipe of its own: the next one is put in the place before
+/// this one is written, so a reader never joins the writer of the one before, however late it closes.
 struct Pipe {
     path: PathBuf,
     done: Arc<AtomicBool>,
@@ -25,13 +26,12 @@ struct Pipe {
 impl Pipe {
     fn new(dir: &Path, name: &str, content: Vec<u8>) -> Pipe {
         let path = dir.join(name);
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&path)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let next = dir.join(format!("next-{name}"));
+        let make = |at: &Path| {
+            let made = std::process::Command::new("mkfifo").arg(at).status();
+            assert!(made.unwrap().success());
+        };
+        make(&path);
         let done = Arc::new(AtomicBool::new(false));
         let (flag, at) = (done.clone(), path.clone());
         let thread = std::thread::spawn(move || {
@@ -40,6 +40,8 @@ impl Pipe {
                 // blocks until someone opens it to read; a reader that goes away early is no error
                 if let Ok(mut pipe) = std::fs::OpenOptions::new().write(true).open(&at) {
                     opened += 1;
+                    make(&next);
+                    std::fs::rename(&next, &at).unwrap();
                     let _ = pipe.write_all(if opened <= 2 { &content[..16] } else { &content });
                 }
             }
@@ -55,12 +57,15 @@ impl Pipe {
 impl Drop for Pipe {
     fn drop(&mut self) {
         self.done.store(true, Ordering::SeqCst);
-        // lets a writer that waits for a reader go
-        let _ = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(0x800) // O_NONBLOCK
-            .open(&self.path);
         if let Some(thread) = self.thread.take() {
+            // lets a writer that waits for a reader go, whichever pipe it waits at
+            while !thread.is_finished() {
+                let _ = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(0x800) // O_NONBLOCK
+                    .open(&self.path);
+                std::thread::sleep(Duration::from_millis(1));
+            }
             let _ = thread.join();
         }
     }

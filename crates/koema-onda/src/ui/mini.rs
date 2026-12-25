@@ -184,7 +184,12 @@ impl Mini {
         let transport = Transport::new(player);
         // the small window keeps what one reaches for without looking: before, play and next; the rest
         // is in the big window, a click away
-        for more in [&transport.repeat, &transport.back, &transport.forward, &transport.shuffle] {
+        for more in [
+            &transport.repeat,
+            &transport.back,
+            &transport.forward,
+            &transport.shuffle,
+        ] {
             more.set_visible(false);
         }
         let back = gtk::Button::from_icon_name("window-maximize-symbolic");
@@ -282,7 +287,8 @@ impl Mini {
         self.cover.set_filename(cover);
         self.placeholder.set_visible(cover.is_none());
         if cover != self.cover_seen.borrow().as_ref() {
-            self.aurora.set_colours(cover.and_then(|path| aurora::colours_of(path)));
+            self.aurora
+                .set_colours(cover.and_then(|path| aurora::colours_of(path)));
             *self.cover_seen.borrow_mut() = cover.cloned();
         }
         let title = track.map(|t| t.title.as_str()).unwrap_or("");

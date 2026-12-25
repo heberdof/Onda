@@ -5,7 +5,7 @@ resolver = "3"
 members = ["crates/koema-onda", "crates/onda-exclusivo"]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -25,4 +25,8 @@ gstreamer-app = "0.25.2"
 # package for it.
 gst-plugin-gtk4 = { version = "0.15.2", features = ["dmabuf", "waylandegl"] }
 alsa = "0.12.2"
+# The database of the library, linked with the SQLite of the system (or built with its
+# own, by the feature `bundled-sqlite` of koema-onda). Without its default features: they only add
+# what WebAssembly needs.
+rusqlite = { version = "0.43.0", default-features = false, features = ["backup", "cache"] }
 tempfile = "3.27.0"

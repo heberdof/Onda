@@ -142,7 +142,7 @@ struct Dsf {
 
 impl Dsf {
     fn open(path: &Path) -> Result<(FileFormat, Dsf), String> {
-        gst::init().map_err(|e| e.to_string())?;
+        crate::init().map_err(|e| e.to_string())?;
         let pipeline = gst::Pipeline::new();
         let make = |name: &str| {
             gst::ElementFactory::make(name)

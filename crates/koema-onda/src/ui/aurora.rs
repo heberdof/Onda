@@ -90,7 +90,10 @@ mod imp {
             // at half the screen's pixels: a quarter of the work, and the noise in squares of two pixels
             // still dissolves the steps
             let scale = widget.scale_factor();
-            let (pw, ph) = ((widget.width() * scale + 1) / 2, (widget.height() * scale + 1) / 2);
+            let (pw, ph) = (
+                (widget.width() * scale + 1) / 2,
+                (widget.height() * scale + 1) / 2,
+            );
             let time = self.time.get();
             let strength = self.strength.get();
             let colours = *self.colours.borrow();
@@ -242,7 +245,8 @@ impl Aurora {
             let imp = aurora.imp();
             let now = clock.frame_time();
             if let Some(last) = imp.last.replace(Some(now)) {
-                imp.time.set(imp.time.get() + (now - last).clamp(0, 100_000) as f64 / 1e6);
+                imp.time
+                    .set(imp.time.get() + (now - last).clamp(0, 100_000) as f64 / 1e6);
             }
             if now - imp.drawn.get() >= FRAME_US {
                 imp.drawn.set(now);
@@ -265,23 +269,29 @@ impl Aurora {
 mod tests {
     use super::*;
 
-
     #[test]
     fn the_light_takes_the_colours_of_the_left_middle_and_right_of_the_cover() {
-        let picture = gdk::gdk_pixbuf::Pixbuf::new(gdk::gdk_pixbuf::Colorspace::Rgb, false, 8, 30, 30).unwrap();
+        let picture =
+            gdk::gdk_pixbuf::Pixbuf::new(gdk::gdk_pixbuf::Colorspace::Rgb, false, 8, 30, 30).unwrap();
         for x in 0..30 {
             for y in 0..30 {
                 let (r, g, b) = [(200, 30, 30), (30, 200, 30), (30, 30, 200)][x as usize / 10];
                 picture.put_pixel(x, y, r, g, b, 255);
             }
         }
-        let folder = std::env::temp_dir().join(format!("onda-aurora-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("capa.png");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("capa.png");
         picture.savev(&path, "png", &[]).unwrap();
         let colours = colours_of(&path).expect("a picture has colours");
-        std::fs::remove_dir_all(&folder).unwrap();
-        let strongest = |(r, g, b): (u8, u8, u8)| if r > g && r > b { 0 } else if g > b { 1 } else { 2 };
+        let strongest = |(r, g, b): (u8, u8, u8)| {
+            if r > g && r > b {
+                0
+            } else if g > b {
+                1
+            } else {
+                2
+            }
+        };
         assert_eq!(colours.map(strongest), [0, 1, 2], "{colours:?}");
         assert!(colours_of(&std::env::temp_dir().join("onda-sem-capa-nenhuma.png")).is_none());
     }

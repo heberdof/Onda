@@ -18,7 +18,7 @@ use gstreamer::prelude::*;
 
 use crate::{
     config,
-    track::{Queue, Track},
+    track::{NOTHING, Queue, Track, nanos_of},
 };
 
 pub use crate::track::Repeat;
@@ -76,6 +76,33 @@ struct Shared {
     /// The track playing in the shared mode is one the device does not take, sent there by the
     /// person's answer: no joint with the next track, which goes back to the device.
     no_joint: bool,
+    /// A song that starts later than the start of its file is moved there before it sounds.
+    starting: Option<Start>,
+    /// Where in the track it starts, while it is being moved there.
+    start_place: u64,
+    /// Whether that place was asked for before the file was read, and may be past its end.
+    place_unsure: bool,
+    /// Where the last seek of the shared pipeline asked to go: the place of the track until the pipeline
+    /// answers for itself again (it cannot, for a moment after a flushing seek).
+    asked: Option<u64>,
+    /// Songs of a cue sheet the sound handed to the device has gone on into, not yet heard: the Fila
+    /// moves to each when the position passes the end of the one before it (`follow_joined`).
+    joined: VecDeque<usize>,
+    /// How far in its file the sound of a song of a cue sheet has got on its way to the device, or was
+    /// asked to go by a seek, in nanoseconds: where the file ends, when the stream does (`file_ended`).
+    reached: Option<u64>,
+    /// The sound on its way to the device is of a track the pipeline went on to by itself (`pending`):
+    /// always a whole file, whatever song the Fila still shows.
+    whole: bool,
+}
+
+/// The steps of starting a song that is a stretch of a file, in the shared mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// The pipeline is prerolling; when it is ready it is moved to the start of the song.
+    Preroll,
+    /// The move was made; when the pipeline is ready again the sound goes.
+    Seeking,
 }
 
 struct Inner {
@@ -86,10 +113,15 @@ struct Inner {
     video_sink: RefCell<gst::Element>,
     idle_video_sink: gst::Element,
     shared: Arc<Mutex<Shared>>,
+    /// The address given to the pipeline last, the only one it may open.
+    asked: Arc<Mutex<String>>,
     state: Cell<State>,
     listeners: RefCell<Vec<Box<dyn Fn(&Event)>>>,
     watch: RefCell<Option<gst::bus::BusWatchGuard>>,
     exclusive: exclusive::Exclusive,
+    /// The wait for the end of a song of a cue sheet to be heard, once its last sound was handed to the
+    /// device (see `follow_joined`).
+    joint: RefCell<Option<glib::JoinHandle<()>>>,
 }
 
 impl Drop for Inner {
@@ -112,6 +144,171 @@ const VIDEO_FLAGS: &str = "audio+video+soft-volume";
 /// Past this much of a track, "previous" starts it again instead of going back.
 const RESTART_AFTER_NS: u64 = 3_000_000_000;
 
+/// What the pipeline's bus carries when the sound handed to the device goes on into the next song.
+const JOINED: &str = "onda-joined";
+
+/// The sound of a song of a cue sheet goes to the device in pieces of at most one part in this many of a
+/// second.
+const PIECES: u32 = 50;
+
+/// `keep` frames of a buffer of raw sound, after the first `skip`, with the time they are at.
+fn piece_of(buffer: gst::Buffer, format: &gstreamer_audio::AudioInfo, skip: u64, keep: u64) -> gst::Buffer {
+    let time_of =
+        |frames: u64| gst::ClockTime::from_nseconds(frames * 1_000_000_000 / u64::from(format.rate()));
+    let pts = buffer.pts().map(|pts| pts + time_of(skip));
+    let mut piece =
+        gstreamer_audio::audio_buffer_truncate(buffer, format.bpf(), skip as usize, Some(keep as usize));
+    let changed = piece.make_mut();
+    changed.set_pts(pts);
+    changed.set_duration(time_of(keep));
+    if skip > 0 {
+        // the sound goes on from the piece before
+        changed.unset_flags(gst::BufferFlags::DISCONT | gst::BufferFlags::RESYNC);
+    }
+    piece
+}
+
+/// The sound on its way to the device: a song of a cue sheet is a stretch of a file that the pipeline
+/// plays on and on, and where the stretch ends is decided here, on the last pad before the device, when
+/// its last sound passes. What comes next is asked for at that moment. When it is the next stretch of
+/// the same file the sound goes on untouched; when it is anything else the sound is cut at the song's
+/// last frame and the stream ends there, as at the end of a file. The main loop has no part in it.
+///
+/// A stop given to a seek would not do: it acts where the file is read, a second or more ahead of the
+/// device, it cannot be moved while the sound plays, and its rounding lets a frame out.
+///
+/// A long piece of sound (a FLAC's is about a tenth of a second, and can be far longer) goes on in short
+/// ones, so that the question is asked close to the end of the song.
+///
+/// shortcut: what comes next is asked for once, when the short piece that holds the end of the song
+/// arrives, so a change of repeat or shuffle after that (`PIECES` before the end, plus what the device
+/// keeps ahead) holds from the next song on; taking back what the device was handed needs a flush.
+fn on_the_way_to_the_device(
+    shared: &Mutex<Shared>,
+    bus: &gst::Bus,
+    pad: &gst::Pad,
+    info: &mut gst::PadProbeInfo,
+) -> gst::PadProbeReturn {
+    use gst::PadProbeReturn as R;
+    let buffer = match &info.data {
+        Some(gst::PadProbeData::Buffer(buffer)) => buffer,
+        Some(gst::PadProbeData::Event(event)) => {
+            if let Ok(mut shared) = shared.lock() {
+                match event.type_() {
+                    // a seek: what was handed over and not heard is thrown away
+                    gst::EventType::FlushStop => shared.joined.clear(),
+                    gst::EventType::StreamStart if !shared.pending.is_empty() => shared.whole = true,
+                    _ => {}
+                }
+            }
+            return R::Ok;
+        }
+        _ => return R::Ok,
+    };
+    let Ok(mut shared) = shared.lock() else {
+        return R::Ok;
+    };
+    if shared.whole {
+        return R::Ok;
+    }
+    let Some(mut at) = shared.joined.back().copied().or(shared.queue.current) else {
+        return R::Ok;
+    };
+    let Some(mut span) = shared.queue.tracks.get(at).and_then(|track| track.cue) else {
+        return R::Ok;
+    };
+    // the first buffer of a pipeline that is still to be moved to the song's start is not the song's
+    if shared.starting == Some(Start::Preroll) {
+        return R::Ok;
+    }
+    let format = pad
+        .current_caps()
+        .and_then(|caps| gstreamer_audio::AudioInfo::from_caps(&caps).ok())
+        .filter(|format| format.bpf() > 0);
+    let place = pad
+        .sticky_event::<gst::event::Segment>(0)
+        .and_then(|event| event.segment().downcast_ref::<gst::ClockTime>().cloned())
+        .zip(buffer.pts())
+        .and_then(|(segment, pts)| Some((pts + segment.time()?).saturating_sub(segment.start()?)));
+    let Some(place) = place else {
+        return R::Ok;
+    };
+    // sound the device takes still encoded has no frames to cut at: its place is told in nanoseconds,
+    // and the song ends with the packet its end falls in
+    let rate = format.as_ref().map_or(1_000_000_000, |format| format.rate());
+    let first = (u128::from(place.nseconds()) * u128::from(rate) + 500_000_000) / 1_000_000_000;
+    let first = first as u64;
+    let frames = format
+        .as_ref()
+        .map_or(0, |format| buffer.size() as u64 / u64::from(format.bpf()));
+    let most = u64::from((rate / PIECES).max(1));
+    if let Some(format) = format.as_ref().filter(|_| frames > most) {
+        drop(shared);
+        let Some(gst::PadProbeData::Buffer(buffer)) = info.data.take() else {
+            unreachable!("it was a buffer above");
+        };
+        // each piece comes through here again, by itself
+        info.flow_res = (0..frames)
+            .step_by(most as usize)
+            .try_fold(gst::FlowSuccess::Ok, |_, skip| {
+                pad.chain(piece_of(buffer.clone(), format, skip, most.min(frames - skip)))
+            });
+        return R::Handled;
+    }
+    let frame_of = |units| onda_exclusivo::Span::frame_of(units, rate);
+    // a seek to the start of the song may give a frame of the one before it
+    let start = if shared.joined.is_empty() {
+        frame_of(span.from)
+    } else {
+        0
+    };
+    let mut end = None;
+    let mut joined = false;
+    while let Some(to) = span.to.map(frame_of).filter(|&to| first + frames.max(1) > to) {
+        let queue = &shared.queue;
+        let next = queue
+            .after_end(at)
+            .filter(|&next| next != at && queue.tracks[at].continues_into(&queue.tracks[next]));
+        let Some((next, stretch)) = next.and_then(|next| Some((next, queue.tracks[next].cue?))) else {
+            end = Some(to);
+            break;
+        };
+        shared.joined.push_back(next);
+        (at, span, joined) = (next, stretch, true);
+    }
+    if first + frames.max(1) > start {
+        let so_far = match (end, &format) {
+            (Some(_), _) => span.to.map(nanos_of),
+            (None, Some(_)) => Some((u128::from(first + frames) * 1_000_000_000 / u128::from(rate)) as u64),
+            (None, None) => Some(first + buffer.duration().map_or(0, |time| time.nseconds())),
+        };
+        shared.reached = shared.reached.max(so_far);
+    }
+    drop(shared);
+    if joined {
+        let _ = bus.post(gst::message::Application::new(gst::Structure::new_empty(JOINED)));
+    }
+    let skip = start.saturating_sub(first).min(frames);
+    if end.is_none() && skip == 0 {
+        return R::Ok;
+    }
+    let Some(gst::PadProbeData::Buffer(buffer)) = info.data.take() else {
+        unreachable!("it was a buffer above");
+    };
+    let (from, to) = (skip, end.map_or(frames, |end| end.saturating_sub(first)));
+    info.flow_res = match &format {
+        Some(format) if to > from => pad.chain(piece_of(buffer, format, from, to - from)),
+        _ => Ok(gst::FlowSuccess::Ok),
+    };
+    if end.is_some() && info.flow_res.is_ok() {
+        // the end is said here, at once: asked again with the next piece, what comes next could be
+        // something else by then, and the elements before the device may have said their own end already
+        pad.send_event(gst::event::Eos::new());
+        info.flow_res = Err(gst::FlowError::Eos);
+    }
+    R::Handled
+}
+
 impl Player {
     /// `audio_sink` is where the sound goes. It must be given: Onda never lets GStreamer choose one
     /// (the one that does opens the real device). The picture of a video goes nowhere until a video
@@ -124,31 +321,61 @@ impl Player {
     }
 
     pub fn with_sinks(audio_sink: gst::Element, video_sink: gst::Element) -> Result<Self, glib::BoolError> {
-        gst::init().map_err(|error| glib::bool_error!("{error}"))?;
+        onda_exclusivo::init().map_err(|error| glib::bool_error!("{error}"))?;
         let playbin = gst::ElementFactory::make("playbin")
             .property("audio-sink", &audio_sink)
             .build()?;
         // the volume is the program's own, in software; a picture is asked for only by a video's track
         playbin.set_property_from_str("flags", MUSIC_FLAGS);
+        onda_exclusivo::hold_early_sound(&playbin);
         let shared = Arc::new(Mutex::new(Shared::default()));
         // the joint with no gap: the next track's address is given while the last seconds of this one play
+        let asked = Arc::new(Mutex::new(String::new()));
+        onda_exclusivo::open_only(&playbin, asked.clone());
         let for_joint = shared.clone();
+        let asked_next = asked.clone();
         playbin.connect("about-to-finish", false, move |args| {
             let playbin = args[0].get::<gst::Element>().ok()?;
             let mut shared = for_joint.lock().ok()?;
-            let base = shared.pending.back().copied().or(shared.queue.current)?;
+            let base = shared.pending.back().or(shared.joined.back()).copied();
+            let base = base.or(shared.queue.current)?;
             let next = shared.queue.after_end(base)?;
             // a joint with no gap is for music: a pipeline with a picture in it (or about to have one)
             // ends and the next track starts from its end of stream
-            if shared.no_joint || shared.built_video || shared.queue.tracks[next].video {
+            // a song of a cue sheet with a start or an end inside its file starts from the end of stream;
+            // and so does what follows a song that ends before its file does: its sound is cut on its way
+            // to the device, and by then the rest of the file may have been read and this asked already
+            let cut = |at: usize| shared.queue.tracks[at].end_nanos().is_some();
+            let later = cut(base) || cut(next) || shared.queue.tracks[next].start_nanos() > 0;
+            // (a short file may be read to its end before the move to the song's start)
+            if shared.starting.is_some()
+                || shared.no_joint
+                || shared.built_video
+                || shared.queue.tracks[next].video
+                || later
+            {
                 return None;
             }
             let uri = shared.queue.tracks[next].uri();
             shared.pending.push_back(next);
             drop(shared);
+            asked_next.lock().ok()?.clone_from(&uri);
             playbin.set_property("uri", uri);
             None
         });
+        let bus = playbin
+            .bus()
+            .ok_or_else(|| glib::bool_error!("the pipeline has no bus"))?;
+        let for_songs = shared.clone();
+        audio_sink
+            .static_pad("sink")
+            .ok_or_else(|| glib::bool_error!("the audio sink has no pad"))?
+            .add_probe(
+                gst::PadProbeType::BUFFER
+                    | gst::PadProbeType::EVENT_DOWNSTREAM
+                    | gst::PadProbeType::EVENT_FLUSH,
+                move |pad, info| on_the_way_to_the_device(&for_songs, &bus, pad, info),
+            );
         let idle_video_sink = gst::ElementFactory::make("fakesink").build()?;
         playbin.set_property("video-sink", &idle_video_sink);
         let (exclusive, watched) = exclusive::Exclusive::new();
@@ -157,10 +384,12 @@ impl Player {
             video_sink: RefCell::new(video_sink),
             idle_video_sink,
             shared,
+            asked,
             state: Cell::new(State::Stopped),
             listeners: RefCell::default(),
             watch: RefCell::default(),
             exclusive,
+            joint: RefCell::default(),
         }));
         exclusive::watch(&player.0, watched);
         exclusive::keep_time(&player.0);
@@ -206,6 +435,7 @@ impl Player {
         if self.0.state.replace(state) != state {
             self.emit(Event::State(state));
         }
+        self.follow_joined();
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -281,13 +511,22 @@ impl Player {
     /// Nothing else changes: unlike `update`, it never answers a track waiting to be read, never starts
     /// a track again, and never touches the current track or the state.
     pub fn set_failure(&self, id: u64, kind: crate::failure::Failure) {
-        let mut shared = self.lock();
-        let Some(at) = shared.queue.position_of(id) else {
-            return;
-        };
-        shared.queue.tracks[at].failure = Some(kind);
-        drop(shared);
-        self.emit(Event::Queue);
+        self.set_failures([(id, kind)]);
+    }
+
+    /// `set_failure` for each of `kinds`, and the Fila is told to draw once, at the end.
+    pub fn set_failures(&self, kinds: impl IntoIterator<Item = (u64, crate::failure::Failure)>) {
+        let mut changed = false;
+        for (id, kind) in kinds {
+            let mut shared = self.lock();
+            if let Some(at) = shared.queue.position_of(id) {
+                shared.queue.tracks[at].failure = Some(kind);
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit(Event::Queue);
+        }
     }
 
     /// Changes track `id` (what its tags said, or why it does not play), if it is still in the Fila.
@@ -295,11 +534,30 @@ impl Player {
     /// said, it starts again, once, built for what it is: a video gets its picture, a file with only
     /// sound loses the picture chain. The little that was played of it is played again.
     pub fn update(&self, id: u64, change: impl FnOnce(&mut Track)) {
+        self.update_all([(id, change)]);
+    }
+
+    /// `update` for each of `changes`, and the Fila is told to draw once, at the end.
+    pub fn update_all(&self, changes: impl IntoIterator<Item = (u64, impl FnOnce(&mut Track))>) {
+        let changed: Vec<bool> = changes
+            .into_iter()
+            .filter_map(|(id, change)| self.change(id, change))
+            .collect();
+        if !changed.is_empty() {
+            // read now: compared with what the device took, if it took anything yet
+            self.mark_refused();
+            self.emit(Event::Queue);
+        }
+        if changed.contains(&true) {
+            self.emit(Event::Current(self.current()));
+        }
+    }
+
+    /// Makes one change. Whether it was to the current track; none when there is nothing left to tell.
+    fn change(&self, id: u64, change: impl FnOnce(&mut Track)) -> Option<bool> {
         let (current_changed, rebuild, answered) = {
             let mut shared = self.lock();
-            let Some(at) = shared.queue.position_of(id) else {
-                return;
-            };
+            let at = shared.queue.position_of(id)?;
             change(&mut shared.queue.tracks[at]);
             let track = &shared.queue.tracks[at];
             let wrong = track.problem.is_none() && track.video != shared.built_video;
@@ -313,10 +571,13 @@ impl Player {
                 answered.then_some(at),
             )
         };
-        // read now: compared with what the device took, if it took anything yet
-        self.mark_refused();
+        // a track that starts here has its mark first; the others get theirs together, at the end
+        if rebuild || answered.is_some() {
+            self.mark_refused();
+        }
         if let Some(at) = answered {
-            return self.reading_answered(at);
+            self.reading_answered(at);
+            return None;
         }
         if rebuild && let Some(at) = self.current() {
             let paused = self.0.state.get() == State::Paused;
@@ -325,10 +586,7 @@ impl Player {
                 self.pause();
             }
         }
-        self.emit(Event::Queue);
-        if current_changed {
-            self.emit(Event::Current(self.current()));
-        }
+        Some(current_changed)
     }
 
     pub fn clear(&self) {
@@ -338,6 +596,9 @@ impl Player {
             let mut shared = self.lock();
             shared.queue.reset();
             shared.pending.clear();
+            shared.starting = None;
+            shared.asked = None;
+            shared.joined.clear();
         }
         self.emit(Event::Queue);
         self.emit(Event::Current(None));
@@ -348,20 +609,23 @@ impl Player {
         self.play_index_from(index, None);
     }
 
-    /// Starts track `index`; in the exclusive mode from `place` (nanoseconds) when there is one,
-    /// whichever way the device is opened (at once, or after the card is asked for).
+    /// Starts track `index`, from `place` (nanoseconds) when there is one, whichever way the device is
+    /// opened (at once, or after the card is asked for).
     pub(super) fn play_index_from(&self, index: usize, place: Option<u64>) {
-        let (uri, video, read) = {
+        let (uri, video, read, start) = {
             let shared = self.lock();
             let Some(track) = shared.queue.tracks.get(index) else {
                 return;
             };
-            (track.uri(), track.video, track.read)
+            (track.uri(), track.video, track.read, track.start_nanos())
         };
         self.stop_waiting_for_reading();
         self.forget_held_position();
         self.set_start_place(index, place);
+        let going_on = self.keep_going_on(index, place);
         self.stop_asking();
+        // the last one may have been sent to the shared mode; this one is the device's unless it is sent too
+        self.set_diverted(false);
         // with the exclusive mode on, a track whose file has not been read does not start: its kind is a
         // guess from its name, and a wrong guess would sound where the person did not want it
         if self.exclusive_wanted() && !read {
@@ -381,16 +645,31 @@ impl Player {
                 Some(OnRefusal::Shared) => diverted = true,
             }
         }
+        // a track sent to the shared mode starts from its beginning (the place was for the device), but the one
+        // that was playing already when the mode was turned on
+        let place = place.filter(|_| !diverted || going_on).unwrap_or(0);
+        let needs_seek = start + place > 0;
+        self.set_start_place(index, None);
         self.give_back();
         self.set_diverted(diverted);
+        // before the Fila changes: the sound still on its way is not of the new track
+        let _ = self.0.playbin.set_state(gst::State::Null);
         {
             let mut shared = self.lock();
             shared.pending.clear();
             shared.queue.current = Some(index);
             shared.built_video = video;
             shared.no_joint = diverted;
+            shared.whole = false;
+            let song = shared.queue.tracks.get(index).filter(|track| track.cue.is_some());
+            shared.reached = song.map(|_| start + place);
+            // what starts later in its file is brought there while the pipeline is paused, so that nothing before it sounds
+            shared.start_place = place;
+            shared.place_unsure = false;
+            shared.starting = needs_seek.then_some(Start::Preroll);
+            shared.asked = None;
+            shared.joined.clear();
         }
-        let _ = self.0.playbin.set_state(gst::State::Null);
         self.0
             .playbin
             .set_property_from_str("flags", if video { VIDEO_FLAGS } else { MUSIC_FLAGS });
@@ -401,9 +680,15 @@ impl Player {
         } else {
             self.0.playbin.set_property("video-sink", &self.0.idle_video_sink);
         }
+        self.0.asked.lock().unwrap().clone_from(&uri);
         self.0.playbin.set_property("uri", uri);
         self.emit(Event::Current(Some(index)));
-        match self.0.playbin.set_state(gst::State::Playing) {
+        let target = if needs_seek {
+            gst::State::Paused
+        } else {
+            gst::State::Playing
+        };
+        match self.0.playbin.set_state(target) {
             Ok(_) => self.set_state(State::Playing),
             Err(_) => {
                 // the reason arrives on the bus, and the Fila goes on from there
@@ -419,8 +704,18 @@ impl Player {
             State::Paused if self.on_device_mode() => {
                 self.exclusive_resume();
             }
+            State::Paused if self.held_position().is_some() => {
+                // it waited for the device, and the exclusive mode was turned off meanwhile
+                let place = self.held_position();
+                if let Some(at) = self.current() {
+                    self.play_index_from(at, place);
+                }
+            }
             State::Paused => {
-                let _ = self.0.playbin.set_state(gst::State::Playing);
+                // a song still being moved to its start sounds when it is there (`go_on_starting`)
+                if self.lock().starting.is_none() {
+                    let _ = self.0.playbin.set_state(gst::State::Playing);
+                }
                 self.set_state(State::Playing);
             }
             State::Stopped => {
@@ -440,9 +735,14 @@ impl Player {
     }
 
     pub fn pause(&self) {
+        if self.on_device_mode() {
+            // what the device said and was not read yet comes first: it may be gone, or the song over
+            self.exclusive_events();
+        }
         if self.waiting_for_reading() {
             // nothing sounds yet: the track does not start, and playing asks for it again
             self.stop_waiting_for_reading();
+            self.give_back();
             self.set_state(State::Stopped);
             self.emit(Event::Mode);
         } else if self.0.state.get() == State::Playing {
@@ -470,7 +770,13 @@ impl Player {
         self.stop_waiting_for_reading();
         self.give_back();
         let _ = self.0.playbin.set_state(gst::State::Null);
-        self.lock().pending.clear();
+        {
+            let mut shared = self.lock();
+            shared.pending.clear();
+            shared.starting = None;
+            shared.asked = None;
+            shared.joined.clear();
+        }
         self.set_state(State::Stopped);
     }
 
@@ -506,18 +812,44 @@ impl Player {
             return;
         }
         // music while the exclusive mode is on is on the device, not in the shared pipeline
-        if !self.volume_applies() {
+        if !self.volume_applies() || self.held_position().is_some() || self.waiting_for_reading() {
             return self.exclusive_seek(nanoseconds);
         }
-        let to = gst::ClockTime::from_nseconds(nanoseconds);
-        if self
-            .0
-            .playbin
-            .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, to)
-            .is_ok()
+        let (mut nanoseconds, mut start) = (nanoseconds, 0);
+        // a song of a cue sheet is counted from its own start and never goes past its own end
+        if let Some(song) = self.current_track().filter(|track| track.cue.is_some()) {
+            start = song.start_nanos();
+            if let Some(end) = self.duration().filter(|&end| end > 0) {
+                nanoseconds = nanoseconds.min(end);
+            }
+        }
+        let place = start.saturating_add(nanoseconds);
         {
+            let mut shared = self.lock();
+            shared.reached = shared.reached.max(shared.reached.map(|_| place));
+            shared.start_place = nanoseconds;
+        }
+        if self.seek_file(place) {
+            self.lock().asked = Some(nanoseconds);
             self.emit(Event::Seeked(nanoseconds));
         }
+    }
+
+    /// Moves the pipeline to `nanoseconds` in the file it plays. In a song of a cue sheet, a microsecond
+    /// past it: nanoseconds fall a little before the frame they stand for, and a decoder then gives the
+    /// frame before it too, with the time of the one asked for.
+    fn seek_file(&self, nanoseconds: u64) -> bool {
+        let past = self
+            .current_track()
+            .filter(|track| track.start_nanos() > 0)
+            .map_or(0, |_| 1_000);
+        self.0
+            .playbin
+            .seek_simple(
+                gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                gst::ClockTime::from_nseconds(nanoseconds + past),
+            )
+            .is_ok()
     }
 
     /// Where the current track is, in nanoseconds; none when nothing plays.
@@ -531,10 +863,29 @@ impl Player {
         if let Some(held) = self.held_position() {
             return Some(held);
         }
-        self.0
+        if self.on_device_mode() {
+            // the card is being asked for: it starts at its beginning. A file that was not read has no place yet
+            return (!self.waiting_for_reading()).then_some(0);
+        }
+        {
+            let shared = self.lock();
+            if shared.starting.is_some() {
+                return Some(shared.start_place);
+            }
+        }
+        let start = self.current_track().map_or(0, |track| track.start_nanos());
+        let answered = self
+            .0
             .playbin
             .query_position::<gst::ClockTime>()
-            .map(|time| time.nseconds())
+            .map(|time| time.nseconds().saturating_sub(start));
+        // right after a flushing seek the pipeline cannot answer for a moment: the place asked for is
+        // the position until it does
+        let mut shared = self.lock();
+        if answered.is_some() {
+            shared.asked = None;
+        }
+        answered.or(shared.asked)
     }
 
     /// The length of what plays, as the pipeline knows it now.
@@ -542,8 +893,19 @@ impl Player {
         if self.0.state.get() == State::Stopped {
             return None;
         }
-        if self.device_is_open() || self.held_position().is_some() {
+        // the shared pipeline, which is down, has no length for a track of the device
+        if self.device_is_open() || self.held_position().is_some() || self.on_device_mode() {
             return self.current_track().and_then(|track| track.duration);
+        }
+        if let Some(track) = self.current_track().filter(|track| track.cue.is_some()) {
+            // a song of a cue sheet is as long as its own stretch of the file
+            return track.duration.or_else(|| {
+                let file = self.0.playbin.query_duration::<gst::ClockTime>();
+                // as far as the file goes, when the sheet says more
+                let end = [track.end_nanos(), file.map(|time| time.nseconds())];
+                let end = end.into_iter().flatten().min()?;
+                Some(end.saturating_sub(track.start_nanos()))
+            });
         }
         self.0
             .playbin
@@ -604,12 +966,23 @@ impl Player {
         self.emit(Event::Playback);
     }
 
-    /// Moves 10 seconds back or forward in the current track, never past its start or its end.
+    /// Where a jump of some seconds is counted from: none while the place is not known, for the jump would
+    /// be counted from zero. A file that is being read has no place yet: it is to start at its beginning.
+    pub fn place_to_skip_from(&self) -> Option<u64> {
+        self.position().or(self.waiting_for_reading().then_some(0))
+    }
+
+    /// Moves some seconds back or forward in the current track, never past its start or its end.
     pub fn skip(&self, seconds: i64) {
-        let Some(now) = self.position() else {
+        self.skip_by(seconds * 1_000_000_000);
+    }
+
+    /// The same, for a number of nanoseconds.
+    pub fn skip_by(&self, nanoseconds: i64) {
+        let Some(now) = self.place_to_skip_from() else {
             return;
         };
-        let to = now.saturating_add_signed(seconds * 1_000_000_000);
+        let to = now.saturating_add_signed(nanoseconds);
         let to = self.duration().map_or(to, |end| to.min(end));
         self.seek(to);
     }
@@ -625,6 +998,143 @@ impl Player {
         self.emit(Event::Volume(volume));
     }
 
+    /// The pipeline of a song that starts later than its file does is ready: it is moved to the song's
+    /// start, and when that is done too the sound goes (unless the person paused meanwhile).
+    fn go_on_starting(&self) {
+        let step = self.lock().starting.take();
+        match step {
+            Some(Start::Preroll) => {
+                let start = self.current_track().map_or(0, |track| track.start_nanos());
+                let end = self.0.playbin.query_duration::<gst::ClockTime>();
+                let place = {
+                    let mut shared = self.lock();
+                    shared.starting = Some(Start::Seeking);
+                    // a jump asked for before the length was known, past the end: it is not made. A place where
+                    // the song was heard is right whatever the file claims its length to be
+                    if shared.place_unsure
+                        && end.is_some_and(|end| start + shared.start_place >= end.nseconds())
+                    {
+                        shared.start_place = 0;
+                    }
+                    start + shared.start_place
+                };
+                if !self.seek_file(place) {
+                    self.lock().starting = None;
+                    if self.0.state.get() == State::Playing {
+                        let _ = self.0.playbin.set_state(gst::State::Playing);
+                    }
+                }
+            }
+            Some(Start::Seeking) => {
+                if self.0.state.get() == State::Playing {
+                    let _ = self.0.playbin.set_state(gst::State::Playing);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Moves the Fila to the songs of a cue sheet the sound has reached, and waits for the next one the
+    /// device was already handed, if there is one: nothing runs at any other time.
+    fn follow_joined(&self) {
+        if let Some(waiting) = self.0.joint.take() {
+            waiting.abort();
+        }
+        loop {
+            let left = {
+                let shared = self.lock();
+                let song = shared.queue.current.filter(|_| !shared.joined.is_empty());
+                let Some(end) = song.and_then(|at| shared.queue.tracks[at].end_nanos()) else {
+                    return;
+                };
+                drop(shared);
+                let Some(now) = self.0.playbin.query_position::<gst::ClockTime>() else {
+                    return;
+                };
+                end.saturating_sub(now.nseconds())
+            };
+            if left == 0 {
+                self.next_joined();
+                continue;
+            }
+            if self.0.state.get() == State::Playing {
+                let weak = Rc::downgrade(&self.0);
+                let wait = std::time::Duration::from_nanos(left).max(std::time::Duration::from_millis(1));
+                let waiting = glib::MainContext::ref_thread_default().spawn_local(async move {
+                    glib::timeout_future(wait).await;
+                    if let Some(inner) = weak.upgrade() {
+                        // this wait is over: there is nothing to abort
+                        inner.joint.take();
+                        Player(inner).follow_joined();
+                    }
+                });
+                *self.0.joint.borrow_mut() = Some(waiting);
+            }
+            return;
+        }
+    }
+
+    /// The next song the sound went on into is the current one. Whether there was one.
+    fn next_joined(&self) -> bool {
+        let next = {
+            let mut shared = self.lock();
+            let next = shared.joined.pop_front();
+            if next.is_some() {
+                shared.queue.current = next;
+                shared.asked = None;
+            }
+            next
+        };
+        if next.is_some() {
+            self.emit(Event::Current(next));
+        }
+        next.is_some()
+    }
+
+    /// The sound of the current track has ended in the shared mode.
+    fn sound_ended(&self) {
+        let ended = {
+            let mut shared = self.lock();
+            shared.queue.current.zip(shared.reached.take())
+        };
+        if let Some((at, place)) = ended {
+            self.file_ended(at, place);
+        }
+    }
+
+    /// The sound of the file of track `at`, a song of a cue sheet, ended at `place` (nanoseconds in the
+    /// file). When that is before the song's end the file is shorter than it, or the sheet, says: the
+    /// songs of the file that start after that do not play, which is told, and the length of the one
+    /// that crosses it is what was heard. This is where the real length of a file cut short is known.
+    fn file_ended(&self, at: usize, place: u64) {
+        let mut failed = Vec::new();
+        {
+            let mut shared = self.lock();
+            let Some(track) = shared.queue.tracks.get(at).filter(|track| track.cue.is_some()) else {
+                return;
+            };
+            let start = track.start_nanos();
+            let end = track.duration.map(|long| start + long).or(track.end_nanos());
+            if place > start + NOTHING && end.is_none_or(|end| place + NOTHING >= end) {
+                return;
+            }
+            let path = track.path.clone();
+            for (other, track) in shared.queue.tracks.iter_mut().enumerate() {
+                let end = track.duration.map(|long| track.start_nanos() + long);
+                let past = track.path == path && track.cue.is_some() && end.is_none_or(|end| end > place);
+                // the one that was asked for and did not sound is told each time
+                if past && (track.problem.is_none() || other == at) {
+                    track.fit(place);
+                    failed.extend(track.problem.clone().map(|why| (other, why)));
+                }
+            }
+        }
+        self.emit(Event::Queue);
+        for (at, why) in failed {
+            self.emit(Event::Failed(at, why));
+        }
+    }
+
     fn end_of_queue(&self) {
         self.set_diverted(false);
         self.stop_waiting_for_reading();
@@ -633,6 +1143,9 @@ impl Player {
         let first = {
             let mut shared = self.lock();
             shared.pending.clear();
+            shared.starting = None;
+            shared.asked = None;
+            shared.joined.clear();
             shared.queue.current = shared.queue.first_in_order();
             shared.queue.current
         };
@@ -644,7 +1157,13 @@ impl Player {
     fn handle(&self, message: &gst::Message) {
         use gst::MessageView as V;
         match message.view() {
+            V::Application(message) if message.structure().is_some_and(|s| s.name() == JOINED) => {
+                self.follow_joined();
+            }
             V::Eos(_) => {
+                // all that was handed to the device has been heard
+                while self.next_joined() {}
+                self.sound_ended();
                 // a track that no joint led to: the next one starts now, if there is one
                 let next = {
                     let shared = self.lock();
@@ -659,12 +1178,21 @@ impl Player {
                     None => self.end_of_queue(),
                 }
             }
+            V::AsyncDone(_) => {
+                self.go_on_starting();
+                self.follow_joined();
+            }
             V::StreamStart(_) => {
+                if !self.lock().pending.is_empty() {
+                    self.sound_ended();
+                }
                 let reached = {
                     let mut shared = self.lock();
                     let reached = shared.pending.pop_front();
                     if reached.is_some() {
                         shared.queue.current = reached;
+                        shared.asked = None;
+                        shared.joined.clear();
                     }
                     reached
                 };

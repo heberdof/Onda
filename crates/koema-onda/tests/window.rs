@@ -218,7 +218,10 @@ fn the_window_opens_what_it_is_given_resizes_by_its_width_and_is_named_and_reach
     );
     // one notch of the wheel is a small step, not half the range (a scale pages by ten steps by default)
     let volume = ui.bar.volume.adjustment();
-    assert!(volume.step_increment() <= 0.02 && volume.page_increment() <= 0.02, "the wheel's step on the volume");
+    assert!(
+        volume.step_increment() <= 0.02 && volume.page_increment() <= 0.02,
+        "the wheel's step on the volume"
+    );
     assert!(
         ui.window.width() <= 650,
         "the window is narrow: {} min {} folded {} fila-min {:?} bar-min {:?}",

@@ -197,11 +197,18 @@ fn every_control_has_a_name_in_the_language_in_use_and_the_fila_says_what_it_hol
             };
             assert!(pieces.len() >= 4, "{lang}: the number, title, line and duration");
             for piece in &pieces {
-                assert!(is_presentation(piece), "{lang}: {:?} is read again", piece.downcast_ref::<gtk::Label>().unwrap().text());
+                assert!(
+                    is_presentation(piece),
+                    "{lang}: {:?} is read again",
+                    piece.downcast_ref::<gtk::Label>().unwrap().text()
+                );
             }
         }
         // the volume says how much, not the number behind the slider
-        assert!(has_value_text(&ui.bar.volume, "100%"), "{lang}: the volume says its level");
+        assert!(
+            has_value_text(&ui.bar.volume, "100%"),
+            "{lang}: the volume says its level"
+        );
         // and the scrolling area around the list is the Fila
         let scroller = list.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
         assert!(has_label(&scroller, &say("Fila")), "{lang}");
@@ -268,8 +275,8 @@ fn every_control_has_a_name_in_the_language_in_use_and_the_fila_says_what_it_hol
         });
         pump(&context, 500);
 
-        // the technical sentence is kept apart: in the hint and in the description of the message and
-        // of the row of the file that does not play
+        // the technical sentence is kept apart: in the hint and in the description of the message, and in the
+        // hint of the row of the file that does not play
         let technical = player.tracks()[2].problem.clone().expect("it does not play");
         let detail = say("Detalhe técnico: {}").replace("{}", &technical);
         let notice = all_widgets(&ui.window)
@@ -285,7 +292,20 @@ fn every_control_has_a_name_in_the_language_in_use_and_the_fila_says_what_it_hol
             .into_iter()
             .find(|w| w.has_css_class("aviso-faixa"))
             .expect("the line of the file that does not play");
-        assert_eq!(line.tooltip_text().as_deref(), Some(detail.as_str()), "{lang}");
+        // the line may be cut by the window: its hint has it whole, before the technical sentence
+        let said = line.clone().downcast::<gtk::Label>().unwrap().text();
+        assert!(
+            said.starts_with(say("Não toca: {}").trim_end_matches("{}")),
+            "{lang}: {said}"
+        );
+        let row = line.ancestor(gtk::ListBoxRow::static_type()).unwrap();
+        assert_eq!(
+            row.tooltip_text(),
+            Some(format!("{said}\n{detail}").into()),
+            "{lang}"
+        );
+        // the row's name has the sentence: it is not read a second time
+        assert!(has_description(&row, &detail), "{lang}: the row's description");
 
         // the position says the time, not a number of seconds
         ui.bar.freeze();
@@ -393,6 +413,34 @@ fn every_control_has_a_name_in_the_language_in_use_and_the_fila_says_what_it_hol
             has_label(&ui.bar.play, &say("Tocar")),
             "{lang}: the play button says Tocar when paused"
         );
+
+        // under the title: how many tracks, and the minutes: "0 min" only when no time is known. First as the
+        // files were read, then with the time of one track alone
+        let tracks = player.tracks();
+        let one = |seconds: u64| Some(Some(seconds * 1_000_000_000));
+        for (known, minutes) in [
+            (None, "1"),
+            (one(59), "1"),
+            (one(119), "1"),
+            (one(120), "2"),
+            (Some(None), "0"),
+        ] {
+            if let Some(known) = known {
+                player.update(tracks[0].id, |track| track.duration = known);
+                player.update(tracks[1].id, |track| track.duration = None);
+            }
+            ui.fila.refresh();
+            let about = say("{} · {} min")
+                .replacen("{}", &counted, 1)
+                .replacen("{}", minutes, 1);
+            assert!(
+                all_widgets(&ui.window)
+                    .iter()
+                    .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                    .any(|label| label.text() == about),
+                "{lang}, {known:?}: {about}"
+            );
+        }
         ui.window.destroy();
         pump(&context, 300);
     }

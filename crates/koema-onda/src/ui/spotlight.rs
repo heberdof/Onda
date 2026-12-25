@@ -33,12 +33,14 @@ struct Lit {
 fn glow_surface(colour: (f32, f32, f32)) -> Option<gtk::cairo::ImageSurface> {
     let side = REACH * 2;
     let bytes = super::dither::glow(REACH, colour, STRENGTH as f32);
-    let mut surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, side as i32, side as i32).ok()?;
+    let mut surface =
+        gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, side as i32, side as i32).ok()?;
     let stride = surface.stride() as usize;
     {
         let mut data = surface.data().ok()?;
         for row in 0..side {
-            data[row * stride..row * stride + side * 4].copy_from_slice(&bytes[row * side * 4..(row + 1) * side * 4]);
+            data[row * stride..row * stride + side * 4]
+                .copy_from_slice(&bytes[row * side * 4..(row + 1) * side * 4]);
         }
     }
     surface.mark_dirty();
@@ -60,7 +62,13 @@ pub fn over(list: &gtk::ListBox) -> gtk::Overlay {
     {
         let lit = lit.clone();
         light.set_draw_func(move |area, cr, _, _| {
-            let Some(Lit { x, row: (left, top, width, height) }) = lit.get() else { return };
+            let Some(Lit {
+                x,
+                row: (left, top, width, height),
+            }) = lit.get()
+            else {
+                return;
+            };
             if !motion() {
                 return;
             }
@@ -70,15 +78,29 @@ pub fn over(list: &gtk::ListBox) -> gtk::Overlay {
             cr.new_sub_path();
             cr.arc(right - r, top + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
             cr.arc(right - r, bottom - r, r, 0.0, std::f64::consts::FRAC_PI_2);
-            cr.arc(left + r, bottom - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-            cr.arc(left + r, top + r, r, std::f64::consts::PI, 1.5 * std::f64::consts::PI);
+            cr.arc(
+                left + r,
+                bottom - r,
+                r,
+                std::f64::consts::FRAC_PI_2,
+                std::f64::consts::PI,
+            );
+            cr.arc(
+                left + r,
+                top + r,
+                r,
+                std::f64::consts::PI,
+                1.5 * std::f64::consts::PI,
+            );
             cr.close_path();
             cr.clip();
             let color = area.color();
             let colour = (color.red(), color.green(), color.blue());
             let key = [colour.0.to_bits(), colour.1.to_bits(), colour.2.to_bits()];
             if made.borrow().as_ref().is_none_or(|(seen, _)| *seen != key) {
-                let Some(surface) = glow_surface(colour) else { return };
+                let Some(surface) = glow_surface(colour) else {
+                    return;
+                };
                 *made.borrow_mut() = Some((key, surface));
             }
             let made = made.borrow();
@@ -98,7 +120,12 @@ pub fn over(list: &gtk::ListBox) -> gtk::Overlay {
                 .row_at_y(y as i32)
                 .and_then(|row| row.compute_bounds(&overlay))
                 .map(|b: graphene::Rect| {
-                    (f64::from(b.x()), f64::from(b.y()), f64::from(b.width()), f64::from(b.height()))
+                    (
+                        f64::from(b.x()),
+                        f64::from(b.y()),
+                        f64::from(b.width()),
+                        f64::from(b.height()),
+                    )
                 });
             lit.set(row.map(|row| Lit { x, row }));
             light.queue_draw();

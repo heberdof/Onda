@@ -131,7 +131,7 @@ fn a_change_of_rate_reopens_the_device_and_loses_nothing() {
     // The order of the calls: drained before the next opening.
     let fake = Fake::new(caps(&[Sample::S16, Sample::S24In32], &[44100, 96000], &[2]));
     let state = fake.state.clone();
-    assert_no_gap_event(&play(fake, &files[1..4].to_vec()));
+    assert_no_gap_event(&play(fake, &files[1..4]));
     let s = state.lock().unwrap();
     assert_eq!(s.opens.len(), 3);
     assert_eq!(s.drained, 3, "each opening is drained before it is closed");

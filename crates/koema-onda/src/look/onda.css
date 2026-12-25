@@ -263,8 +263,13 @@
 .koema-onda scale.onda-posicao highlight { background: none; }
 .koema-onda .video-page .onda-linha { color: #fff; }
 
-/* the way through the keyboard is always seen */
-.koema-onda *:focus-visible { outline: 2px solid @koema_accent; outline-offset: 2px; }
+/* the way through the keyboard is always seen, and only around what has the focus: the boxes
+ * around it have `focus-visible` too, and so has the mark of a check button, but the ring is the
+ * button's */
+.koema-onda *:focus:focus-visible:not(check):not(radio) { outline: 2px solid @koema_accent; outline-offset: 2px; }
+/* the list and the cards cut what is drawn outside these: their ring goes inside */
+.koema-onda .faixa-lista row:focus:focus-visible,
+.koema-onda checkbutton.linha-config:focus:focus-visible { outline-offset: -2px; }
 
 /* a button that is off for a reason says so to the pointer; it looks off as a whole */
 .koema-onda button.exclusivo:disabled { opacity: 0.55; }

@@ -235,10 +235,7 @@ fn the_bar_has_its_controls_in_order_and_each_does_what_it_says() {
             "{lang}: from the Fila the page that fills the monitor"
         );
         assert!(ui.wants_fullscreen());
-        assert!(
-            !ui.header_shown(),
-            "only the page and the bar stay"
-        );
+        assert!(!ui.header_shown(), "only the page and the bar stay");
         assert!(ui.bar.root.is_mapped(), "{lang}: and the bar is there");
         assert!(
             has_label(&ui.bar.fullscreen, &say("Sair da tela cheia")),

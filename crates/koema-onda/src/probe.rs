@@ -2,12 +2,16 @@
 //! tags, the length, the stream) or why it cannot. Nothing is played: the sinks are the ones that
 //! drop the data, so no sound device is ever touched.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
 
-use crate::{cover, track::Track};
+use crate::{cover, lyrics, track::Track};
 
 /// What a file turned out to be.
 #[derive(Debug, Default, Clone)]
@@ -29,7 +33,7 @@ const WAIT: Duration = Duration::from_secs(8);
 
 /// Opens `path` and reads it. The error is the reason, as GStreamer gives it.
 pub fn probe(path: &Path) -> Result<Info, String> {
-    gst::init().map_err(|error| error.to_string())?;
+    onda_exclusivo::init().map_err(|error| error.to_string())?;
     let uri = glib::filename_to_uri(path, None).map_err(|error| error.to_string())?;
     let drop = |name: &str| {
         gst::ElementFactory::make("fakesink")
@@ -45,6 +49,8 @@ pub fn probe(path: &Path) -> Result<Info, String> {
         .map_err(|error| error.to_string())?;
     // a picture inside the file is a tag here; a video stream is what makes the file a video
     playbin.set_property_from_str("flags", "audio+video");
+    onda_exclusivo::hold_early_sound(&playbin);
+    onda_exclusivo::open_only(&playbin, Arc::new(Mutex::new(uri.to_string())));
     let bus = playbin.bus().ok_or("no bus")?;
     if playbin.set_state(gst::State::Paused).is_err() {
         // the reason is on the bus
@@ -196,22 +202,40 @@ fn describe_sound(playbin: &gst::Element, tags: &gst::TagList, brief: bool) -> S
 }
 
 /// Reads `path` and fills `track` with what it says: tags, length, format, a copy of the cover (in
-/// `cache`) or the reason it does not play. What the file does not say is left as it was.
+/// `cache`), the words beside it, or the reason it does not play. What the file does not say is left as it was.
 pub fn fill(track: &mut Track, cache: &Path) {
     track.read = true;
+    track.lyrics = lyrics::beside(track);
     match probe(&track.path) {
         Ok(info) => {
-            // a video is named by its file: the title a stream carries is often only the name of a track
-            if !info.title.is_empty() && !info.video {
-                track.title = info.title;
+            if track.cue.is_some() {
+                // a song of a cue sheet is named by the sheet; the file only fills what the sheet left empty
+                if track.artist.is_empty() {
+                    track.artist = info.artist;
+                }
+                if track.album.is_empty() {
+                    track.album = info.album;
+                }
+            } else {
+                // a video is named by its file: the title a stream carries is often only the name of a track
+                if !info.title.is_empty() && !info.video {
+                    track.title = info.title;
+                }
+                track.artist = info.artist;
+                track.album = info.album;
+                track.duration = info.duration;
             }
-            track.artist = info.artist;
-            track.album = info.album;
-            track.duration = info.duration;
             track.format = info.format;
             track.sound = info.sound;
             track.video = info.video;
             track.problem = None;
+            if track.cue.is_some() {
+                // its length is its own stretch, as far as the file goes
+                match info.duration {
+                    Some(length) => track.fit(length),
+                    None => track.duration = track.end_nanos().map(|end| end - track.start_nanos()),
+                }
+            }
             track.cover = match info.cover {
                 Some((bytes, ext)) => cover::keep(cache, &bytes, ext).ok(),
                 None => None,

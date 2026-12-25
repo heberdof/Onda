@@ -8,6 +8,7 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use gstreamer_audio as gst_audio;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Codecs that lose nothing.
@@ -32,7 +33,7 @@ const CONTAINERS: [&str; 8] = [
 
 /// A file being decoded, prerolled: its format is known and the first samples are ready.
 pub struct Decoder {
-    pipeline: gst::Pipeline,
+    pipeline: Stopping,
     sink: gst_app::AppSink,
     format: FileFormat,
     big_endian: bool,
@@ -49,8 +50,8 @@ impl Decoder {
         if crate::dsd::kind_of(path).is_some() {
             return Err("a DSD file is not decoded to PCM".into());
         }
-        gst::init().map_err(|e| e.to_string())?;
-        let pipeline = gst::Pipeline::new();
+        init().map_err(|e| e.to_string())?;
+        let pipeline = Stopping(gst::Pipeline::new());
         let src = gst::ElementFactory::make("filesrc")
             .property("location", path.to_string_lossy().as_ref())
             .build()
@@ -67,6 +68,7 @@ impl Decoder {
             .add_many([&src, &decodebin, sink.upcast_ref()])
             .map_err(|e| e.to_string())?;
         src.link(&decodebin).map_err(|e| e.to_string())?;
+        hold_early_sound(&decodebin);
 
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let seen_in = seen.clone();
@@ -96,7 +98,6 @@ impl Decoder {
             }
             let failed = bus_error(&pipeline, "");
             if !failed.is_empty() || sink.is_eos() || started.elapsed() > std::time::Duration::from_secs(30) {
-                let _ = pipeline.set_state(gst::State::Null);
                 return Err(if failed.is_empty() {
                     "no sound in the file".into()
                 } else {
@@ -108,7 +109,6 @@ impl Decoder {
         let seen = seen.lock().unwrap();
         // DSD inside another wrapper would be turned into PCM by a decoder: refuse it.
         if seen.iter().any(|n| n == "audio/x-dsd") {
-            let _ = pipeline.set_state(gst::State::Null);
             return Err("a DSD file is not decoded to PCM".into());
         }
         // Fails closed: nothing seen is "not known", so not lossless; every name must be a lossless
@@ -155,7 +155,8 @@ impl Decoder {
 
     /// Moves to a frame of the file; the next chunk starts exactly there. Where the decoder can
     /// only land before it, what comes before the frame is dropped. A frame past the end ends the
-    /// sound: the next chunk is `None`.
+    /// sound: the next chunk is `None`. The length a file claims may be short (two MP3 files joined), so a
+    /// frame well past it is counted from the start of the file, which takes as long as decoding up to it.
     pub fn seek(&mut self, frame: u64) -> Result<(), String> {
         let rate = self.format.rate as u64;
         self.finished = false;
@@ -163,11 +164,15 @@ impl Decoder {
             .pipeline
             .query_duration::<gst::ClockTime>()
             .map(|d| frame_of(d, rate));
-        if total.is_some_and(|t| frame >= t) {
+        // a tenth of a second: what rounding may leave of the end itself is the end, at once
+        if total.is_some_and(|t| (t..t + rate / 10).contains(&frame)) {
             self.finished = true;
             return Ok(());
         }
         self.seeking = Seeking::to(frame);
+        if total.is_some_and(|t| frame >= t) {
+            return self.rewind();
+        }
         let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE;
         if self.pipeline.seek_simple(flags, time_of(frame, rate)).is_err() {
             // Past the end for a reader that does not know its length.
@@ -193,7 +198,8 @@ impl Decoder {
         Ok(())
     }
 
-    /// The next decoded frames, interleaved, in the file format; `None` at the end of the file.
+    /// The next decoded frames, interleaved, in the file format; `None` at the end of the file. After a
+    /// seek, what comes before the frame asked for is an empty piece: the caller can stop in between.
     pub fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
         if self.finished {
             return Ok(None);
@@ -221,17 +227,142 @@ impl Decoder {
             let frame_bytes = self.format.sample.bytes() * self.format.channels as usize;
             match self.seeking.filter(at, bytes, frame_bytes)? {
                 Landing::Chunk(bytes) => return Ok(Some(bytes)),
-                Landing::Before => {}
+                Landing::Before => return Ok(Some(Vec::new())),
                 Landing::Rewind => self.rewind()?,
             }
         }
     }
 }
 
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        let _ = self.pipeline.set_state(gst::State::Null);
+/// A pipeline that is stopped when it is let go of, however that comes: left running, it would keep its
+/// threads and the file open for as long as the program lives.
+struct Stopping(gst::Pipeline);
+
+impl std::ops::Deref for Stopping {
+    type Target = gst::Pipeline;
+    fn deref(&self) -> &gst::Pipeline {
+        &self.0
     }
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        let _ = self.0.set_state(gst::State::Null);
+    }
+}
+
+/// The addresses a source may serve: the files, and what a program hands over itself (it opens nothing).
+const LOCAL: [&str; 2] = ["appsrc", "file"];
+
+/// Takes an element out of the registry when it reaches the network, or opens what is no file.
+fn keep_out(registry: &gst::Registry, feature: &gst::PluginFeature) {
+    let Some(factory) = feature.downcast_ref::<gst::ElementFactory>() else {
+        return;
+    };
+    let class = factory.klass();
+    // the class alone does not say it: a source of RTMP is a plain `Source`
+    let opens = factory.uri_protocols();
+    let far = factory.uri_type() == gst::URIType::Src && opens.iter().any(|kind| !LOCAL.contains(&&**kind));
+    if far || class.contains("Network") || class.contains("Adaptive") {
+        registry.remove_feature(factory);
+    }
+}
+
+/// Starts GStreamer without what reaches the network. A file with the name of a song may be the text of a stream,
+/// or point elsewhere in some other way, and its addresses would be asked for as soon as it is read: Onda plays
+/// what is here and makes no network request. This comes before any pipeline, in the place of `gst::init`.
+pub fn init() -> Result<(), glib::Error> {
+    gst::init()?;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let registry = gst::Registry::get();
+        // a plugin puts all its elements back when it is loaded, for any one of them
+        registry.connect_feature_added(keep_out);
+        for feature in registry.features(gst::ElementFactory::static_type()) {
+            keep_out(&registry, &feature);
+        }
+    });
+    Ok(())
+}
+
+/// Makes a `playbin` open only the file that was `asked` for. A film may hold the address of another in the place
+/// of its own sound, and `playbin` goes on to it by itself, whatever it is: another song, a pipe that nobody
+/// writes to (which stops the program for good). Its source loses the file before it opens it. Says whether that
+/// happened.
+pub fn open_only(playbin: &gst::Element, asked: Arc<Mutex<String>>) -> Arc<AtomicBool> {
+    let refused = Arc::new(AtomicBool::new(false));
+    let told = refused.clone();
+    playbin.connect("source-setup", false, move |args| {
+        let source = args[1].get::<gst::Element>().ok()?;
+        // the file, and not its address, which has more than one spelling
+        let file = |source: &gst::Element| {
+            let uri = source.dynamic_cast_ref::<gst::URIHandler>()?.uri()?;
+            glib::filename_from_uri(&uri).ok().map(|(file, _)| file)
+        };
+        // the name asked for as a source has it (without its `../`): from a source that is never opened
+        let asked = asked.lock().ok()?.clone();
+        let asked = gst::Element::make_from_uri(gst::URIType::Src, &asked, None).ok();
+        let opens = file(&source);
+        if opens.is_none() || opens != asked.as_ref().and_then(file) {
+            told.store(true, Ordering::Relaxed);
+            if source.has_property("location") {
+                source.set_property("location", None::<&str>);
+            } else {
+                // (told by the bin: its source is not in it yet, and nobody would hear it)
+                gst::element_error!(
+                    args[0].get::<gst::Element>().ok()?,
+                    gst::ResourceError::OpenRead,
+                    ("not the file that was asked for")
+                );
+            }
+        }
+        None
+    });
+    refused
+}
+
+/// Keeps the first sound of a file from being lost inside `bin`, a `decodebin` or a `playbin`.
+///
+/// `decodebin` starts a reader and only then gets its pad ready. A reader that gives raw sound and
+/// nothing else (AIFF) runs in a thread of its own meanwhile, and sound given before the pad is ready finds
+/// nobody: the reader stops for good, and the error may not even be told. Here that sound waits for the pad, and so
+/// does the end of a file that has none.
+pub fn hold_early_sound(bin: &gst::Element) {
+    bin.connect("deep-element-added", false, |args| {
+        let element = args[2].get::<gst::Element>().ok()?;
+        let kinds = gst::ElementFactoryType::DEMUXER | gst::ElementFactoryType::PARSER;
+        let pad = element.static_pad("src")?;
+        let caps = pad.pad_template_caps();
+        // a reader that may give anything (of tags, for one) lists nothing: its pad is not ready until
+        // its sound is looked at, so that sound must not wait
+        let gives_raw = !caps.is_any() && caps.iter().all(|caps| caps.name() == "audio/x-raw");
+        if !element.factory()?.has_type(kinds) || !gives_raw {
+            return None;
+        }
+        let decodebin = element.parent()?.downcast::<gst::Element>().ok()?;
+        let given =
+            gst::PadProbeType::BLOCK | gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM;
+        let probe = pad.add_probe(given, |_, info| match &info.data {
+            Some(gst::PadProbeData::Event(event)) if event.type_() != gst::EventType::Eos => {
+                gst::PadProbeReturn::Pass
+            }
+            _ => gst::PadProbeReturn::Ok,
+        })?;
+        // a `decodebin` outlives the reader, in a `playbin`: once done, nothing of this stays in it
+        let waiting: Arc<Mutex<Option<glib::SignalHandlerId>>> = Arc::default();
+        let done = waiting.clone();
+        let held = Mutex::new(Some((pad, probe)));
+        let handler = decodebin.connect_pad_added(move |decodebin, _| {
+            if let Some((pad, probe)) = held.lock().unwrap().take() {
+                pad.remove_probe(probe);
+            }
+            if let Some(handler) = done.lock().unwrap().take() {
+                decodebin.disconnect(handler);
+            }
+        });
+        *waiting.lock().unwrap() = Some(handler);
+        None
+    });
 }
 
 /// The names of the elements in a decoding chain of a file, for tests that prove that nothing

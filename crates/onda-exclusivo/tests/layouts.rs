@@ -34,7 +34,7 @@ fn the_same_bits_in_another_layout_are_played_as_they_are() {
     ] {
         let fake = Fake::new(caps(&[device], &[48000], &[2]));
         let state = fake.state.clone();
-        let events = play(fake, &[file.clone()]);
+        let events = play(fake, std::slice::from_ref(file));
         let (agreement, guarantee) = started(&events);
         assert_eq!(guarantee, Guarantee::BitPerfect);
         assert_eq!((agreement.device.sample, agreement.zero_fill_bits), (device, 0));

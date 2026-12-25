@@ -231,7 +231,7 @@ fn one(ext: &str, ch: usize, mode: Mode, dir: &std::path::Path) {
         "a half frame at the end",
         &|p, _| {
             wait_pos(p, total / 10);
-            p.seek(0, total - 1)
+            p.seek(0, total - 1);
         },
         &[total - 1],
     );
@@ -239,7 +239,7 @@ fn one(ext: &str, ch: usize, mode: Mode, dir: &std::path::Path) {
         "past the end",
         &|p, _| {
             wait_pos(p, total / 10);
-            p.seek(0, total + 500)
+            p.seek(0, total + 500);
         },
         &[total + 500],
     );
@@ -252,7 +252,9 @@ fn one(ext: &str, ch: usize, mode: Mode, dir: &std::path::Path) {
         "several quickly",
         &|p, _| {
             wait_pos(p, total / 20);
-            quick.iter().for_each(|t| p.seek(0, *t))
+            for t in quick {
+                p.seek(0, t);
+            }
         },
         &quick,
     );

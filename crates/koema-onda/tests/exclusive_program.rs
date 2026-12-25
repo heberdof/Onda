@@ -8,20 +8,11 @@ mod common;
 
 use std::{
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 use common::*;
-
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 /// 16-bit stereo, both channels equal: what the device receives for `samples`.
 fn bytes_of(samples: &[i16]) -> Vec<u8> {
@@ -88,7 +79,7 @@ fn start(number: u32, tag: &str, file: &Path, dir: &Path, device: Option<&str>) 
         .stdout(std::fs::File::create(&shared).unwrap())
         .stderr(Stdio::null());
     Run {
-        _child: Running(command.spawn().expect("the program starts")),
+        _child: Running::start(&mut command),
         bus,
         _display: display,
         shared,

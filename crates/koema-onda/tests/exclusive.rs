@@ -4,6 +4,8 @@
 //! context of its own that it iterates itself.
 
 mod common;
+#[path = "common/hostile.rs"]
+mod hostile;
 
 use std::{
     cell::RefCell,
@@ -939,6 +941,53 @@ fn a_file_that_cannot_be_decoded_fails_as_it_does_in_the_shared_mode() {
     });
 }
 
+/// The same files that `no_network.rs` plays in the shared mode, given straight to the decoder of this one: as if
+/// their reading had found nothing wrong.
+#[test]
+fn nothing_that_is_played_on_the_device_makes_a_request() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    let list = "#EXTM3U\n#EXTINF:3,Radio\nADDRESS/a.mp3\n";
+    for (name, text) in [
+        ("lista.mp3", list),
+        ("hls.mp3", hostile::HLS),
+        ("dash.mp4", hostile::DASH),
+        ("smooth.wma", hostile::SMOOTH),
+        ("sdp.mp3", hostile::SDP),
+        ("asx.wma", hostile::ASX),
+        ("filme.mov", ""),
+    ] {
+        scene(Some("test_file"), Device::new(), None, |s| {
+            let path = path_in(&s.dir, name);
+            let text = text.replace("ADDRESS", &address).into_bytes();
+            let film = hostile::film(&format!("{address}/film.mov"));
+            std::fs::write(&path, if text.is_empty() { film } else { text }).unwrap();
+            let mut track = Track::from_path(&path);
+            (track.read, track.video) = (true, false);
+            s.player.append(vec![track]);
+            s.turn_on_and_confirm();
+            let before = hostile::sockets();
+            assert!(before > 0, "the server of the test is seen");
+            s.player.play();
+            // long enough for a request, and then until it is refused
+            let mut asked = 0;
+            let start = Instant::now();
+            let refused = || s.saw(|event| matches!(event, Event::Failed(0, _)));
+            while start.elapsed() < Duration::from_secs(1)
+                || (!refused() && start.elapsed() < Duration::from_secs(40))
+            {
+                pump(&s.context, 5);
+                asked += usize::from(hostile::sockets() > before) + usize::from(server.accept().is_ok());
+            }
+            assert_eq!(asked, 0, "{name} reaches the network");
+            assert!(refused(), "{name} is told");
+            assert!(s.device.received().concat().is_empty(), "{name} gives no sound");
+            assert_eq!(s.shared.frames(), 0, "{name} does not go to the shared mode");
+        });
+    }
+}
+
 #[test]
 fn a_device_that_runs_dry_says_the_promise_was_broken_for_that_track() {
     let mut device = Device::new().slow();
@@ -988,7 +1037,10 @@ fn a_device_that_is_lost_pauses_says_so_and_does_not_start_again_by_itself() {
         );
         // the technical reason goes to the program's log, never to the person
         assert!(s.notices().last().unwrap().detail().is_some());
-        assert!(!s.notices().last().unwrap().say().contains('('), "no technical text in the words");
+        assert!(
+            !s.notices().last().unwrap().say().contains('('),
+            "no technical text in the words"
+        );
     });
 }
 
@@ -1140,7 +1192,7 @@ fn music_added_while_it_plays_plays_after_the_ones_the_piece_was_given() {
 }
 
 #[test]
-fn turning_the_button_off_while_it_plays_goes_on_in_the_shared_mode_from_the_beginning() {
+fn turning_the_button_off_while_it_plays_goes_on_in_the_shared_mode_from_where_it_was() {
     scene(Some("test_file"), Device::new().slow(), None, |s| {
         let (a, samples) = s.tone("a.wav", 44100, 6, 3000);
         s.add(&[&a]);
@@ -1149,21 +1201,27 @@ fn turning_the_button_off_while_it_plays_goes_on_in_the_shared_mode_from_the_beg
         s.wait("it plays on the device", || {
             s.device.received().first().is_some_and(|r| r.len() > 4000)
         });
+        let place = s.player.position();
         s.player.set_exclusive(false);
         assert_eq!(s.player.exclusive_button(), Button::Off);
         assert_eq!(s.player.signal(), Signal::Off);
         assert_eq!(s.player.state(), State::Playing);
+        assert!(s.player.position() >= place && place > Some(0));
         s.wait("the shared sink plays it", || s.shared.frames() > 1000);
         let at = s.device.received()[0].len();
         pump(&s.context, 200);
         assert_eq!(s.device.received()[0].len(), at, "the device got nothing more");
-        assert_eq!(s.shared.left()[..20], samples[..20], "from the beginning");
+        assert_ne!(
+            s.shared.left()[..20],
+            samples[..20],
+            "not again from the beginning"
+        );
         assert!(s.player.volume_applies() && s.player.can_seek());
     });
 }
 
 #[test]
-fn turned_on_while_the_shared_mode_plays_it_starts_the_current_track_again_on_the_device() {
+fn turned_on_while_the_shared_mode_plays_the_current_track_goes_on_on_the_device() {
     scene(Some("test_file"), Device::new().slow(), None, |s| {
         let (a, samples) = s.tone("a.wav", 44100, 6, 3000);
         s.add(&[&a]);
@@ -1176,11 +1234,10 @@ fn turned_on_while_the_shared_mode_plays_it_starts_the_current_track_again_on_th
         s.wait("the device plays it", || {
             s.device.received().first().is_some_and(|r| r.len() > 4000)
         });
-        let got = s.device.received()[0].clone();
-        assert_eq!(
-            got[..],
-            bytes_of(&samples)[..got.len()],
-            "again from its beginning"
+        assert_ne!(
+            s.device.received()[0][..80],
+            bytes_of(&samples)[..80],
+            "not again from its beginning"
         );
         let frames = s.shared.frames();
         pump(&s.context, 200);
@@ -1266,10 +1323,20 @@ fn a_chosen_track_on_the_same_device_keeps_the_card_and_never_asks_the_server_ag
         s.wait("the device opens again for b", || s.device.openings() == 2);
         assert_eq!(s.player.current(), Some(1));
         // the card was never Onda's to lose in between: the server was asked once and never took it back
-        assert_eq!(*server.asked.borrow(), vec![10], "the sound server was asked once");
-        assert_eq!(server.retaken.get(), 0, "the sound server never had the card between the tracks");
+        assert_eq!(
+            *server.asked.borrow(),
+            vec![10],
+            "the sound server was asked once"
+        );
+        assert_eq!(
+            server.retaken.get(),
+            0,
+            "the sound server never had the card between the tracks"
+        );
         s.player.stop();
-        s.wait("the sound server takes the card again", || server.retaken.get() == 1);
+        s.wait("the sound server takes the card again", || {
+            server.retaken.get() == 1
+        });
     });
 }
 
@@ -1379,7 +1446,10 @@ fn pausing_gives_the_device_back_at_once_and_going_on_is_from_where_it_was() {
         assert_eq!(s.device.log(), CLOSED_FIRST);
         assert_eq!(s.player.exclusive_button(), Button::Asked);
         assert_eq!(s.player.state(), State::Paused);
-        assert!(s.notices().is_empty(), "giving the device back after a pause is said to nobody");
+        assert!(
+            s.notices().is_empty(),
+            "giving the device back after a pause is said to nobody"
+        );
         // while the device is given back the track is still where it was, and can be moved
         assert_eq!(s.player.position(), Some(place));
         assert!(s.player.can_seek());
@@ -1428,7 +1498,10 @@ fn long_pause_without_a_card(s: &Scene, bytes_at: &dyn Fn(usize) -> Vec<u8>, sec
         Button::Asked,
         "the device was given back"
     );
-    assert!(s.notices().is_empty(), "giving the device back after a pause is said to nobody");
+    assert!(
+        s.notices().is_empty(),
+        "giving the device back after a pause is said to nobody"
+    );
     assert_eq!(s.player.position(), Some(place));
     s.player.play();
     s.wait("it plays again", || {
@@ -2113,7 +2186,7 @@ fn a_slow_second_look_at_files_that_do_not_play_never_delays_the_track_asked_for
 
 // ---- the tracks the device does not take: marked beforehand, asked once for the Fila ----
 
-use common::formats::{write_dsd, write_pcm};
+use common::formats::{dsd_bits, write_dff, write_dsd, write_pcm};
 
 /// A short file of PCM (16 bits, stereo unless said) in the scene's folder.
 fn pcm(s: &Scene, name: &str, rate: u32, channels: u16, bits: u16) -> PathBuf {
@@ -2191,6 +2264,11 @@ fn the_tracks_marked_beforehand_are_exactly_the_ones_the_piece_refuses_for_pcm_a
                 dsd("h.dsf", 2_822_400),
                 dsd("i.dsf", 5_644_800),
                 dsd("j.dsf", 11_289_600),
+                {
+                    let path = path_in(&s.dir, "k.dff");
+                    write_dff(&path, &dsd_bits(2, 8192, 1), 2_822_400);
+                    path
+                },
             ];
             let all: Vec<&PathBuf> = files.iter().collect();
             s.add(&all);
@@ -2237,6 +2315,36 @@ fn the_tracks_marked_beforehand_are_exactly_the_ones_the_piece_refuses_for_pcm_a
             assert_eq!(at_the_end, refused, "{label}");
         });
     }
+}
+
+#[test]
+fn many_files_the_device_does_not_take_are_marked_at_once_and_told_once() {
+    scene(Some("hw:4090"), Device::new(), None, |s| {
+        let files = [pcm(s, "a.wav", 44100, 2, 16), pcm(s, "b.wav", 96000, 2, 16)];
+        s.add(&[&files[0]]);
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the device plays", || s.device.openings() > 0);
+        s.add(&vec![&files[1]; 30]);
+        let refused = |s: &Scene| s.player.tracks().iter().filter(|t| t.refusal.is_some()).count();
+        assert_eq!(refused(s), 30);
+        // the same files read again, all in one turn
+        let ids: Vec<u64> = s.player.tracks().iter().skip(1).map(|t| t.id).collect();
+        let said = s.events.borrow().len();
+        s.player.update_all(
+            ids.into_iter()
+                .map(|id| (id, |track: &mut Track| track.refusal = None)),
+        );
+        assert_eq!(refused(s), 30);
+        let told = s.events.borrow()[said..]
+            .iter()
+            .filter(|event| matches!(event, Event::Queue))
+            .count();
+        assert!(
+            told <= 2,
+            "once for the marks and once for the files, not {told} times"
+        );
+    });
 }
 
 /// The scene for the tests of the answers: a device that takes 16 and 32 bits at 44.1 and 48 kHz.
@@ -2642,7 +2750,7 @@ fn the_repeat_and_the_shuffle_clicked_while_playing_never_close_the_device_nor_c
     scene(Some("test_file"), Device::new().slow(), None, |s| {
         let (a, sa) = s.tone("a.wav", 44100, 1, 2000);
         let (b, sb) = s.tone("b.wav", 44100, 1, 6000);
-        let (c, _) = s.tone("c.wav", 44100, 1, 7000);
+        let (c, sc) = s.tone("c.wav", 44100, 1, 7000);
         s.add(&[&a, &b, &c]);
         s.turn_on_and_confirm();
         s.player.play();
@@ -2659,18 +2767,26 @@ fn the_repeat_and_the_shuffle_clicked_while_playing_never_close_the_device_nor_c
         s.player.set_repeat(Repeat::Off);
         // the round of a under way when the repeat was let go of plays whole, then b
         s.wait("b plays", || s.saw(|e| matches!(e, Event::Current(Some(1)))));
-        let at_b = s.device.received()[0].len();
-        s.wait("some of b", || s.device.received()[0].len() >= at_b + 4000);
+        // counted from where b starts, and not from now: when this thread is late, b and c have played already
+        let ba = bytes_of(&sa);
+        let rounds = |got: &[u8]| got.chunks(one).take_while(|chunk| *chunk == &ba[..]).count();
+        s.wait("some of b", || {
+            let got = &s.device.received()[0];
+            got.len() >= rounds(got) * one + 4000
+        });
         s.player.stop();
         assert_eq!(s.device.openings(), 1, "the device stayed open");
         assert_eq!(s.player.outputs_built(), 1, "the piece was never started again");
         // a whole as many times as it went round before the repeat was let go of, then b: nothing cut
         let got = s.device.received()[0].clone();
-        let (ba, bb) = (bytes_of(&sa), bytes_of(&sb));
-        let rounds = got.chunks(one).take_while(|chunk| *chunk == &ba[..]).count();
+        let after = [bytes_of(&sb), bytes_of(&sc)].concat();
+        let rounds = rounds(&got);
         assert!(rounds >= 2, "a at least twice, each whole: {rounds}");
         let rest = &got[rounds * one..];
-        assert!(!rest.is_empty() && rest == &bb[..rest.len().min(bb.len())], "then b from its beginning");
+        assert!(
+            !rest.is_empty() && after.starts_with(rest),
+            "then b from its beginning"
+        );
     });
 }
 

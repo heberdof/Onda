@@ -197,20 +197,20 @@ msgstr "The device could not be asked of the sound server. Nothing was played. T
 msgid "Não foi possível abrir o aparelho. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
 msgstr "The device could not be opened. Nothing was played. Turn the exclusive mode off to play through the system mix."
 
-msgid "O aparelho foi perdido. A música está em pausa: toque de novo para recomeçar a faixa ou desligue o modo exclusivo."
-msgstr "The device was lost. The music is paused: play again to restart the track, or turn the exclusive mode off."
+msgid "O aparelho foi perdido. A música está em pausa: toque de novo para continuar de onde parou ou desligue o modo exclusivo."
+msgstr "The device was lost. The music is paused: play again to go on from where it stopped, or turn the exclusive mode off."
 
-msgid "O som do modo exclusivo parou por um erro do programa. A música está em pausa: toque de novo para recomeçar a faixa ou desligue o modo exclusivo."
-msgstr "The sound of the exclusive mode stopped because of an error in the program. The music is paused: play again to restart the track, or turn the exclusive mode off."
+msgid "O som do modo exclusivo parou por um erro do programa. A música está em pausa: toque de novo para continuar de onde parou ou desligue o modo exclusivo."
+msgstr "The sound of the exclusive mode stopped because of an error in the program. The music is paused: play again to go on from where it stopped, or turn the exclusive mode off."
 
 msgid "Não toca no modo exclusivo: {} ({}). A Fila segue para a próxima."
 msgstr "Does not play in the exclusive mode: {} ({}). The Queue goes on to the next one."
 
-msgid "Outro programa pediu o aparelho e ele foi devolvido. A música está em pausa: toque de novo para recomeçar a faixa."
-msgstr "Another program asked for the device and it was given back. The music is paused: play again to restart the track."
+msgid "Outro programa pediu o aparelho e ele foi devolvido. A música está em pausa: toque de novo para continuar de onde parou."
+msgstr "Another program asked for the device and it was given back. The music is paused: play again to go on from where it stopped."
 
-msgid "Outro programa tomou o aparelho. A música está em pausa: toque de novo para recomeçar a faixa."
-msgstr "Another program took the device. The music is paused: play again to restart the track."
+msgid "Outro programa tomou o aparelho. A música está em pausa: toque de novo para continuar de onde parou."
+msgstr "Another program took the device. The music is paused: play again to go on from where it stopped."
 
 msgid "Pedindo o aparelho"
 msgstr "Asking for the device"
@@ -256,6 +256,9 @@ msgstr "it is not a sound or video file"
 
 msgid "este computador não sabe tocar o formato {}"
 msgstr "this computer cannot play the {} format"
+
+msgid "este arquivo aponta para um endereço da internet, e o Onda só toca o que está neste computador"
+msgstr "this file points to an address on the internet, and Onda only plays what is on this computer"
 
 msgid "este computador não sabe tocar o formato deste arquivo"
 msgstr "this computer cannot play this file's format"
@@ -448,3 +451,39 @@ msgstr "The sound goes straight to the device, with no system mix. The volume be
 
 msgid "O modo exclusivo precisa de um aparelho. Escolha um na lista abaixo."
 msgstr "The exclusive mode needs a device. Choose one in the list below."
+
+msgid "a folha não pôde ser lida ({})"
+msgstr "the sheet could not be read ({})"
+
+msgid "a linha {} não se entende"
+msgstr "line {} cannot be understood"
+
+msgid "o arquivo de som {} não está na pasta da folha"
+msgstr "the sound file {} is not in the sheet's folder"
+
+msgid "a folha não tem nenhuma faixa"
+msgstr "the sheet has no song"
+
+msgid "a faixa {} não diz onde começa"
+msgstr "song {} does not say where it starts"
+
+msgid "a faixa {} não começa depois da anterior"
+msgstr "song {} does not start after the one before it"
+
+msgid "Faixa {}"
+msgstr "Track {}"
+
+msgid "é grande demais para ser uma folha"
+msgstr "it is too big to be a sheet"
+
+msgid "o arquivo {} é DSD, e o Onda não toca trechos de um arquivo DSD: abra o próprio arquivo para ouvi-lo inteiro"
+msgstr "the file {} is DSD, and Onda does not play parts of a DSD file: open the file itself to hear it whole"
+
+msgid "o arquivo {} não é um arquivo de som"
+msgstr "the file {} is not a sound file"
+
+msgid "não é um arquivo comum"
+msgstr "it is not a regular file"
+
+msgid "a folha põe esta música depois do fim do arquivo de som"
+msgstr "the sheet puts this song after the end of the sound file"

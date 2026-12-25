@@ -81,6 +81,10 @@ pub struct Bar {
     /// Set while the program moves the volume slider itself: the slider's own handler does nothing then.
     syncing: Rc<Cell<bool>>,
     frozen: Rc<Cell<bool>>,
+    /// The track the position slider is measured for.
+    measured: Rc<Cell<Option<u64>>>,
+    /// What the player was last said to be doing.
+    state: Rc<Cell<State>>,
 }
 
 fn icon_button(icon: &str, name: &str, classes: &[&str]) -> gtk::Button {
@@ -284,6 +288,8 @@ impl Bar {
             updating: Rc::default(),
             syncing: Rc::default(),
             frozen: Rc::default(),
+            measured: Rc::default(),
+            state: Rc::new(Cell::new(player.state())),
         };
         bar.keep_the_sides_in_their_room();
         bar.wire(player);
@@ -507,6 +513,7 @@ impl Bar {
     }
 
     pub fn show_state(&self, state: State) {
+        self.state.set(state);
         self.transport.show_state(state);
         self.wave.set_playing(state == State::Playing);
     }
@@ -544,6 +551,14 @@ impl Bar {
                 self.artist.set_text("");
                 self.cover.set_icon_name(Some(NO_COVER));
             }
+        }
+        // another track: the slider takes its length now, not at the next look at the player, or a click
+        // meanwhile would be measured by the length of the track before
+        let id = track.map(|track| track.id);
+        if !self.frozen.get() && self.measured.replace(id) != id {
+            // at the end of the Fila its first track is the current one again, but nothing plays
+            let position = (self.state.get() != State::Stopped).then_some(0);
+            self.show_position(position, track.and_then(|track| track.duration));
         }
         // a video shows a frame of itself where a cover would be
         let frames = track.is_some_and(|t| t.video) && self.frame.paintable().is_some();

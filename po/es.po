@@ -110,10 +110,10 @@ msgstr[0] "{} pista"
 msgstr[1] "{} pistas"
 
 msgid "Tocando um vídeo"
-msgstr "Reproduciendo un vídeo"
+msgstr "Reproduciendo un video"
 
 msgid "Posição no vídeo"
-msgstr "Posición en el vídeo"
+msgstr "Posición en el video"
 
 msgid "Tela cheia"
 msgstr "Pantalla completa"
@@ -197,20 +197,20 @@ msgstr "No se pudo pedir el dispositivo al servidor de sonido. No se reprodujo n
 msgid "Não foi possível abrir o aparelho. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
 msgstr "No se pudo abrir el dispositivo. No se reprodujo nada. Desactive el modo exclusivo para reproducir por la mezcla del sistema."
 
-msgid "O aparelho foi perdido. A música está em pausa: toque de novo para recomeçar a faixa ou desligue o modo exclusivo."
-msgstr "Se perdió el dispositivo. La música está en pausa: reproduzca de nuevo para reiniciar la pista, o desactive el modo exclusivo."
+msgid "O aparelho foi perdido. A música está em pausa: toque de novo para continuar de onde parou ou desligue o modo exclusivo."
+msgstr "Se perdió el dispositivo. La música está en pausa: reproduzca de nuevo para continuar desde donde se detuvo, o desactive el modo exclusivo."
 
-msgid "O som do modo exclusivo parou por um erro do programa. A música está em pausa: toque de novo para recomeçar a faixa ou desligue o modo exclusivo."
-msgstr "El sonido del modo exclusivo se detuvo por un error del programa. La música está en pausa: reproduzca de nuevo para reiniciar la pista, o desactive el modo exclusivo."
+msgid "O som do modo exclusivo parou por um erro do programa. A música está em pausa: toque de novo para continuar de onde parou ou desligue o modo exclusivo."
+msgstr "El sonido del modo exclusivo se detuvo por un error del programa. La música está en pausa: reproduzca de nuevo para continuar desde donde se detuvo, o desactive el modo exclusivo."
 
 msgid "Não toca no modo exclusivo: {} ({}). A Fila segue para a próxima."
 msgstr "No se reproduce en el modo exclusivo: {} ({}). La Cola sigue con la siguiente."
 
-msgid "Outro programa pediu o aparelho e ele foi devolvido. A música está em pausa: toque de novo para recomeçar a faixa."
-msgstr "Otro programa pidió el dispositivo y se devolvió. La música está en pausa: reproduzca de nuevo para reiniciar la pista."
+msgid "Outro programa pediu o aparelho e ele foi devolvido. A música está em pausa: toque de novo para continuar de onde parou."
+msgstr "Otro programa pidió el dispositivo y se devolvió. La música está en pausa: reproduzca de nuevo para continuar desde donde se detuvo."
 
-msgid "Outro programa tomou o aparelho. A música está em pausa: toque de novo para recomeçar a faixa."
-msgstr "Otro programa tomó el dispositivo. La música está en pausa: reproduzca de nuevo para reiniciar la pista."
+msgid "Outro programa tomou o aparelho. A música está em pausa: toque de novo para continuar de onde parou."
+msgstr "Otro programa tomó el dispositivo. La música está en pausa: reproduzca de nuevo para continuar desde donde se detuvo."
 
 msgid "Pedindo o aparelho"
 msgstr "Pidiendo el dispositivo"
@@ -256,6 +256,9 @@ msgstr "no es un archivo de sonido ni de video"
 
 msgid "este computador não sabe tocar o formato {}"
 msgstr "este equipo no sabe reproducir el formato {}"
+
+msgid "este arquivo aponta para um endereço da internet, e o Onda só toca o que está neste computador"
+msgstr "este archivo apunta a una dirección de internet, y Onda solo reproduce lo que está en este equipo"
 
 msgid "este computador não sabe tocar o formato deste arquivo"
 msgstr "este equipo no sabe reproducir el formato de este archivo"
@@ -420,7 +423,7 @@ msgid "Modo do som: {}."
 msgstr "Modo del sonido: {}."
 
 msgid "O vídeo toca sempre pelo modo compartilhado."
-msgstr "El vídeo siempre suena por el modo compartido."
+msgstr "El video siempre suena por el modo compartido."
 
 msgid "O som passa pela mistura do sistema, com o volume do Onda."
 msgstr "El sonido pasa por la mezcla del sistema, con el volumen de Onda."
@@ -448,3 +451,39 @@ msgstr "El sonido va directo al dispositivo, sin la mezcla del sistema. El volum
 
 msgid "O modo exclusivo precisa de um aparelho. Escolha um na lista abaixo."
 msgstr "El modo exclusivo necesita un dispositivo. Elige uno en la lista de abajo."
+
+msgid "a folha não pôde ser lida ({})"
+msgstr "no se pudo leer la hoja ({})"
+
+msgid "a linha {} não se entende"
+msgstr "la línea {} no se entiende"
+
+msgid "o arquivo de som {} não está na pasta da folha"
+msgstr "el archivo de sonido {} no está en la carpeta de la hoja"
+
+msgid "a folha não tem nenhuma faixa"
+msgstr "la hoja no tiene ninguna pista"
+
+msgid "a faixa {} não diz onde começa"
+msgstr "la pista {} no dice dónde empieza"
+
+msgid "a faixa {} não começa depois da anterior"
+msgstr "la pista {} no empieza después de la anterior"
+
+msgid "Faixa {}"
+msgstr "Pista {}"
+
+msgid "é grande demais para ser uma folha"
+msgstr "es demasiado grande para ser una hoja"
+
+msgid "o arquivo {} é DSD, e o Onda não toca trechos de um arquivo DSD: abra o próprio arquivo para ouvi-lo inteiro"
+msgstr "el archivo {} es DSD, y Onda no reproduce fragmentos de un archivo DSD: abre el propio archivo para escucharlo entero"
+
+msgid "o arquivo {} não é um arquivo de som"
+msgstr "el archivo {} no es un archivo de sonido"
+
+msgid "não é um arquivo comum"
+msgstr "no es un archivo común"
+
+msgid "a folha põe esta música depois do fim do arquivo de som"
+msgstr "la hoja pone esta canción después del final del archivo de sonido"

@@ -11,6 +11,35 @@ use crate::{
     track::Track,
 };
 
+/// The kinds Onda opens, as the desktop entry lists them (a test keeps the two lists equal).
+pub const SUPPORTED_MIME_TYPES: [&str; 25] = [
+    "audio/flac",
+    "audio/x-flac",
+    "audio/mpeg",
+    "audio/ogg",
+    "audio/x-vorbis+ogg",
+    "audio/x-opus+ogg",
+    "audio/x-wav",
+    "audio/x-aiff",
+    "audio/mp4",
+    "audio/x-m4a",
+    "audio/aac",
+    "audio/x-ms-wma",
+    "audio/x-matroska",
+    "audio/webm",
+    "video/mp4",
+    "video/x-m4v",
+    "video/x-matroska",
+    "video/webm",
+    "video/x-msvideo",
+    "video/quicktime",
+    "video/mpeg",
+    "video/ogg",
+    "video/x-ms-wmv",
+    "video/mp2t",
+    "application/x-cue",
+];
+
 pub const PATH: &str = "/org/mpris/MediaPlayer2";
 pub const ROOT: &str = "org.mpris.MediaPlayer2";
 pub const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
@@ -99,6 +128,9 @@ fn metadata(track: Option<&Track>) -> Variant {
         if !track.album.is_empty() {
             dict.insert_value("xesam:album", &track.album.to_variant());
         }
+        if let Some(lyrics) = &track.lyrics {
+            dict.insert_value("xesam:asText", &(**lyrics).to_variant());
+        }
         dict.insert_value("xesam:url", &track.uri().to_variant());
     }
     dict.end()
@@ -180,28 +212,7 @@ impl Service {
                     "Identity" => "Onda".to_variant(),
                     "DesktopEntry" => DESKTOP_ENTRY.to_variant(),
                     "SupportedUriSchemes" => vec!["file".to_owned()].to_variant(),
-                    "SupportedMimeTypes" => [
-                        "audio/flac",
-                        "audio/x-flac",
-                        "audio/mpeg",
-                        "audio/ogg",
-                        "audio/x-vorbis+ogg",
-                        "audio/x-opus+ogg",
-                        "audio/x-wav",
-                        "audio/mp4",
-                        "audio/x-m4a",
-                        "audio/aac",
-                        "video/mp4",
-                        "video/x-matroska",
-                        "video/webm",
-                        "video/x-msvideo",
-                        "video/quicktime",
-                        "video/mpeg",
-                        "video/ogg",
-                    ]
-                    .map(str::to_owned)
-                    .to_vec()
-                    .to_variant(),
+                    "SupportedMimeTypes" => SUPPORTED_MIME_TYPES.map(str::to_owned).to_vec().to_variant(),
                     _ => 0u8.to_variant(),
                 })
                 .build()?,
@@ -227,21 +238,22 @@ impl Service {
                         "Seek" if !p.can_seek() => {}
                         "Seek" => {
                             let (offset,) = args.get::<(i64,)>().unwrap_or_default();
-                            let now = p.position().unwrap_or(0) as i64;
-                            let to = now.saturating_add(offset.saturating_mul(1000));
-                            match (p.duration(), to) {
-                                (_, to) if to < 0 => p.seek(0),
-                                (Some(length), to) if to as u64 >= length => p.next(),
-                                (_, to) => p.seek(to as u64),
+                            if let Some(now) = p.place_to_skip_from() {
+                                let to = now.saturating_add_signed(offset.saturating_mul(1000));
+                                match p.duration() {
+                                    Some(length) if to >= length => p.next(),
+                                    _ => p.seek(to),
+                                }
                             }
                         }
                         "SetPosition" if !p.can_seek() => {}
                         "SetPosition" => {
                             let (id, position) = args.get::<(String, i64)>().unwrap_or_default();
                             let current = p.current_track().map(|t| track_id(&t));
-                            let inside = p.duration().is_some_and(|d| {
-                                position >= 0 && (position as u64).saturating_mul(1000) <= d
-                            });
+                            // a length that is not known yet is compared when it is
+                            let inside = position >= 0
+                                && p.duration()
+                                    .is_none_or(|d| (position as u64).saturating_mul(1000) <= d);
                             // a position for another track, or outside this one, is ignored, as the standard says
                             if current.as_deref() == Some(id.as_str()) && inside {
                                 p.seek((position as u64).saturating_mul(1000));

@@ -167,8 +167,14 @@ fn a_new_order_for_what_follows_is_taken_with_the_device_open_and_a_late_one_is_
     let player = Player::start(Box::new(fake), vec![a, b.clone()]);
     wait_for(&player, |e| matches!(e, Event::TrackStarted { index: 0, .. }));
     wait_pos(&player, 1);
-    assert!(!player.follow_with(1, vec![c.clone()]), "not for a track the thread has not taken");
-    assert!(player.follow_with(0, vec![c, b]), "taken while the first track plays");
+    assert!(
+        !player.follow_with(1, vec![c.clone()]),
+        "not for a track the thread has not taken"
+    );
+    assert!(
+        player.follow_with(0, vec![c, b]),
+        "taken while the first track plays"
+    );
     let rest = wait_for(&player, |e| matches!(e, Event::Ended(_)));
     assert_eq!(rest.last(), Some(&Event::Ended(EndReason::QueueDone)));
     let started: Vec<usize> = rest
@@ -182,5 +188,53 @@ fn a_new_order_for_what_follows_is_taken_with_the_device_open_and_a_late_one_is_
     let s = state.lock().unwrap();
     assert_eq!(s.received.len(), 1, "the device was never closed in between");
     let all: Vec<i32> = va.iter().chain(vc.iter()).chain(vb.iter()).copied().collect();
-    assert_same(&all, &from_bytes(&s.received[0], Sample::S16), "the first track, then the new order");
+    assert_same(
+        &all,
+        &from_bytes(&s.received[0], Sample::S16),
+        "the first track, then the new order",
+    );
+}
+
+/// All of a track is written and the thread has not taken the next one yet: a new order still holds,
+/// with the device open. The thread is held at that point by the call it makes after it says the
+/// track is over.
+#[test]
+fn a_new_order_is_taken_between_the_end_of_a_track_and_the_start_of_the_next() {
+    barrier();
+    let dir = tempfile::tempdir().unwrap();
+    let songs: Vec<Vec<i32>> = (0..3).map(|n| pattern(16, 2, 3000, 70 + n)).collect();
+    let paths: Vec<std::path::PathBuf> = (0..3).map(|n| dir.path().join(format!("{n}.wav"))).collect();
+    for (path, song) in paths.iter().zip(&songs) {
+        write_wav(path, song, 16, 44100, 2);
+    }
+    let fake = Fake::new(caps(&[Sample::S16], &[44100], &[2]));
+    let state = fake.state.clone();
+    let (go_on, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new((0, held));
+    let player = Player::start_notified(
+        Box::new(fake),
+        vec![paths[0].clone(), paths[1].clone()],
+        Options::default(),
+        move || {
+            let mut held = held.lock().unwrap();
+            held.0 += 1;
+            // the first call is for the start of the track, the second for its end
+            if held.0 == 2 {
+                let _ = held.1.recv_timeout(std::time::Duration::from_secs(20));
+            }
+        },
+    );
+    events_until(&player, |e| *e == Event::TrackFinished { index: 0 });
+    let taken = player.follow_with(0, vec![paths[2].clone()]);
+    let sought = player.seek(0, 10);
+    go_on.send(()).unwrap();
+    assert!(taken, "the order was refused");
+    assert_eq!(sought, Sought::AllWritten);
+    finish(&player);
+    let got = from_bytes(&state.lock().unwrap().received[0], Sample::S16);
+    assert_same(
+        &[&songs[0][..], &songs[2]].concat(),
+        &got,
+        "the first, then the new second",
+    );
 }

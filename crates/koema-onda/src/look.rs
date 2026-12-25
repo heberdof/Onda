@@ -230,24 +230,27 @@ pub fn scale_text(css: &str, scale: f64) -> String {
 
 /// Divides the time of each transition by `speed`; with no animation, makes them none.
 pub fn scale_motion(css: &str, speed: f64, animates: bool) -> String {
-    css.lines()
-        .map(|line| match line.find("transition:") {
-            Some(at) => {
-                if !animates {
-                    return format!("{}transition: none;", &line[..at]);
-                }
-                let mut out = line.to_owned();
-                if speed != 1.0
-                    && let Some(ms) = line.find("83ms")
-                {
-                    out = format!("{}{}ms{}", &line[..ms], (83.0 / speed).round(), &line[ms + 4..]);
-                }
-                out
-            }
-            None => line.to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = Vec::new();
+    for line in css.lines() {
+        let Some(at) = line.find("transition:") else {
+            out.push(line.to_owned());
+            continue;
+        };
+        if !animates {
+            // only the declaration: what follows it on the line closes the rule
+            let after = line[at..].split_once(';').map_or("", |(_, after)| after);
+            out.push(format!("{}transition: none;{after}", &line[..at]));
+            continue;
+        }
+        let mut line = line.to_owned();
+        if speed != 1.0
+            && let Some(ms) = line.find("83ms")
+        {
+            line.replace_range(ms..ms + 4, &format!("{}ms", (83.0 / speed).round()));
+        }
+        out.push(line);
+    }
+    out.join("\n")
 }
 
 fn define(name: &str, (r, g, b): (u8, u8, u8)) -> String {

@@ -18,10 +18,10 @@ mod player;
 pub mod reserve;
 mod seek;
 
-pub use decode::{Decoder, decoder_elements, format_of_caps};
+pub use decode::{Decoder, decoder_elements, format_of_caps, hold_early_sound, init, open_only};
 pub use device::{
-    AlsaOutput, DeviceError, DeviceErrorKind, Kind, Listed, Output, Sink, Stopped, Written, card_by_id, card_of,
-    hw_name, list_playback_devices,
+    AlsaOutput, DeviceError, DeviceErrorKind, Kind, Listed, Output, Sink, Stopped, Written, card_by_id,
+    card_of, hw_name, list_playback_devices,
 };
 pub use dsd::dsd_file_format;
 pub use format::{
@@ -29,4 +29,4 @@ pub use format::{
     Guarantee, Refusal, RefusalReason, Sample, asked_rate, float_to_int, judge, judged_by, negotiate,
     negotiate_dsd,
 };
-pub use player::{EndReason, Event, Options, Player, Position};
+pub use player::{EndReason, Event, Options, Piece, Player, Position, Sought, Span, UNITS_PER_SECOND};

@@ -62,11 +62,23 @@ pub type Stopped = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 pub trait Sink: Send {
     /// Writes whole interleaved frames; may take fewer than offered (a short write).
     fn write(&mut self, frames: &[u8]) -> Result<Written, DeviceError>;
-    /// Frames written and not yet played.
-    fn delay(&mut self) -> u64 {
-        0
+    /// Frames written and not yet played. `None`: it says it ran dry, which an unplugged device may say
+    /// too before it is gone; only the next write, or the drain, tells which. An error: the device is
+    /// gone, and how much was played is not known any more.
+    fn delay(&mut self) -> Result<Option<u64>, DeviceError> {
+        Ok(Some(0))
     }
     fn pause(&mut self, on: bool) -> Result<(), DeviceError>;
+    /// Nothing more comes for now: what was written sounds even if it does not fill the device. May be
+    /// called again. Answers whether the sound started by this call.
+    fn start(&mut self) -> Result<bool, DeviceError> {
+        Ok(false)
+    }
+    /// How far behind [`Sink::delay`] may be, in frames: a device may say what it holds in steps, and
+    /// between two of them it holds less than it says.
+    fn step(&self) -> u64 {
+        0
+    }
     /// Waits until everything written was played.
     fn drain(&mut self) -> Result<(), DeviceError>;
     /// Throws away what was written and not yet played.
@@ -281,8 +293,10 @@ impl AlsaOutput {
     /// The device opened, asked again while it is busy for a moment, until the player is stopped.
     fn open_pcm(&self) -> Result<PCM, DeviceError> {
         let stopped = || self.stopped.as_ref().is_some_and(|stopped| stopped());
-        open_while_busy(BUSY_WAIT, &stopped, || PCM::new(&self.name, Direction::Playback, false))
-            .map_err(|e| error("open", e))
+        open_while_busy(BUSY_WAIT, &stopped, || {
+            PCM::new(&self.name, Direction::Playback, false)
+        })
+        .map_err(|e| error("open", e))
     }
 }
 
@@ -322,7 +336,7 @@ impl Output for AlsaOutput {
         let format = alsa_format(f.sample)
             .ok_or_else(|| DeviceError::new(DeviceErrorKind::Rejected, "not an integer format"))?;
         let pcm = self.open_pcm()?;
-        let can_pause = {
+        let (can_pause, period) = {
             let hw = HwParams::any(&pcm).map_err(|e| error("hw params", e))?;
             hw.set_access(Access::RWInterleaved)
                 .map_err(|e| error("access", e))?;
@@ -339,7 +353,8 @@ impl Output for AlsaOutput {
                     "the device would change the rate",
                 ));
             }
-            hw.can_pause()
+            let period = hw.get_period_size().map_err(|e| error("period", e))?;
+            (hw.can_pause(), period.max(0) as u64)
         };
         {
             // Start only when the buffer is full, so that a slow first write does not run dry.
@@ -353,7 +368,17 @@ impl Output for AlsaOutput {
             pcm,
             frame_bytes: f.frame_bytes(),
             can_pause,
+            period,
         }))
+    }
+}
+
+/// The frames the device holds, by its own answer; `None` if it says it ran dry.
+fn held(told: alsa::Result<alsa::pcm::Frames>) -> Result<Option<u64>, DeviceError> {
+    match told.map_err(|e| error("delay", e)) {
+        Ok(frames) => Ok(Some(frames.max(0) as u64)),
+        Err(e) if e.kind == DeviceErrorKind::Gone => Err(e),
+        Err(_) => Ok(None),
     }
 }
 
@@ -361,6 +386,8 @@ struct AlsaSink {
     pcm: PCM,
     frame_bytes: usize,
     can_pause: bool,
+    /// The device tells of the sound at least once in this many frames.
+    period: u64,
 }
 
 impl Sink for AlsaSink {
@@ -386,8 +413,8 @@ impl Sink for AlsaSink {
         }
     }
 
-    fn delay(&mut self) -> u64 {
-        self.pcm.delay().map(|d| d.max(0) as u64).unwrap_or(0)
+    fn delay(&mut self) -> Result<Option<u64>, DeviceError> {
+        held(self.pcm.delay())
     }
 
     fn pause(&mut self, on: bool) -> Result<(), DeviceError> {
@@ -401,8 +428,25 @@ impl Sink for AlsaSink {
         Ok(())
     }
 
+    fn start(&mut self) -> Result<bool, DeviceError> {
+        // an empty stream cannot be started: the device answers that it ran dry
+        let start = self.pcm.state() == State::Prepared && self.delay()?.is_some_and(|held| held > 0);
+        if start {
+            self.pcm.start().map_err(|e| error("start", e))?;
+        }
+        Ok(start)
+    }
+
+    fn step(&self) -> u64 {
+        self.period
+    }
+
     fn drain(&mut self) -> Result<(), DeviceError> {
-        self.pcm.drain().map_err(|e| error("drain", e))
+        match self.pcm.drain() {
+            // it ran dry just before: all of it was played
+            Err(e) if e.errno() == errno::EPIPE => Ok(()),
+            other => other.map_err(|e| error("drain", e)),
+        }
     }
 
     fn discard(&mut self) {
@@ -414,7 +458,16 @@ impl Sink for AlsaSink {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUSY_TRIES, Kind, card_of, errno, hw_name, kind_of, open_while_busy};
+    use super::{BUSY_TRIES, DeviceErrorKind, Kind, card_of, errno, held, hw_name, kind_of, open_while_busy};
+
+    #[test]
+    fn a_device_that_ran_dry_and_one_that_is_gone_do_not_say_what_they_hold() {
+        let failed = |errno| held(Err(alsa::Error::new("snd_pcm_delay", errno)));
+        assert_eq!(held(Ok(441)).unwrap(), Some(441));
+        assert_eq!(held(Ok(-3)).unwrap(), Some(0));
+        assert_eq!(failed(errno::EPIPE).unwrap(), None);
+        assert_eq!(failed(errno::ENODEV).unwrap_err().kind, DeviceErrorKind::Gone);
+    }
 
     #[test]
     fn a_device_busy_for_a_moment_is_asked_again_and_one_busy_for_good_is_given_up() {
@@ -423,7 +476,11 @@ mod tests {
         let mut asked = 0;
         let opened = open_while_busy(none, &going_on, || {
             asked += 1;
-            if asked < 4 { Err(alsa::Error::new("snd_pcm_open", errno::EBUSY)) } else { Ok(asked) }
+            if asked < 4 {
+                Err(alsa::Error::new("snd_pcm_open", errno::EBUSY))
+            } else {
+                Ok(asked)
+            }
         });
         assert_eq!(opened.unwrap(), 4, "opened once the server let the card go");
         let mut asked = 0;
@@ -452,7 +509,11 @@ mod tests {
             asked.set(asked.get() + 1);
             Err(alsa::Error::new("snd_pcm_open", errno::EBUSY))
         });
-        assert_eq!(busy.unwrap_err().errno(), errno::EBUSY, "still busy: the player is told so");
+        assert_eq!(
+            busy.unwrap_err().errno(),
+            errno::EBUSY,
+            "still busy: the player is told so"
+        );
         assert_eq!(asked.get(), 3, "not asked again once stopped");
     }
 

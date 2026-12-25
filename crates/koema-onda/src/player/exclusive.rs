@@ -13,9 +13,10 @@
 //! * **Nothing reaches the device before the person confirmed the volume warning** (one place makes
 //!   the exclusive player: `open`, and it refuses to run before the confirmation).
 //! * **The card is asked of the sound server before the device is opened, and given back after it is
-//!   closed.** The reservation is held exactly while the device is open: `set_playing(true)` from
-//!   before the device opens, and the device is closed (the exclusive player is dropped, which joins
-//!   its thread) before the name is let go of.
+//!   closed.** The reservation is held while the device is open: `set_playing(true)` from before the
+//!   device opens, and the device is closed (the exclusive player is dropped, which joins its thread)
+//!   before the name is let go of. It outlives the device only while a file is read, and for the moment
+//!   the server needs to see the card go ([`HELD_AT_LEAST`]).
 //! * Events of the exclusive player arrive on its thread; it wakes the main loop through a socket
 //!   that GTK's loop watches (no polling, no blocking), and they are read here on the main thread.
 
@@ -100,6 +101,15 @@ pub enum Notice {
 }
 
 impl Notice {
+    /// The device failed: after its sound had started, or when it was to open.
+    fn of_a_loss(started: bool, why: String) -> Self {
+        if started {
+            Self::DeviceLost(why)
+        } else {
+            Self::CannotOpen(why)
+        }
+    }
+
     /// The technical reason behind the words, for the program's log only: the person reads the words.
     pub fn detail(&self) -> Option<&str> {
         match self {
@@ -124,10 +134,10 @@ impl Notice {
                 "Não foi possível abrir o aparelho. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema.",
             ),
             Notice::DeviceLost(_) => gettext(
-                "O aparelho foi perdido. A música está em pausa: toque de novo para recomeçar a faixa ou desligue o modo exclusivo.",
+                "O aparelho foi perdido. A música está em pausa: toque de novo para continuar de onde parou ou desligue o modo exclusivo.",
             ),
             Notice::Stopped => gettext(
-                "O som do modo exclusivo parou por um erro do programa. A música está em pausa: toque de novo para recomeçar a faixa ou desligue o modo exclusivo.",
+                "O som do modo exclusivo parou por um erro do programa. A música está em pausa: toque de novo para continuar de onde parou ou desligue o modo exclusivo.",
             ),
             Notice::Refused { title, reason, .. } => fill(
                 gettext("Não toca no modo exclusivo: {} ({}). A Fila segue para a próxima."),
@@ -137,10 +147,10 @@ impl Notice {
                 gettext("Não sobrou nenhuma faixa que o aparelho aceite. O aparelho foi devolvido.")
             }
             Notice::Released => gettext(
-                "Outro programa pediu o aparelho e ele foi devolvido. A música está em pausa: toque de novo para recomeçar a faixa.",
+                "Outro programa pediu o aparelho e ele foi devolvido. A música está em pausa: toque de novo para continuar de onde parou.",
             ),
             Notice::Taken => gettext(
-                "Outro programa tomou o aparelho. A música está em pausa: toque de novo para recomeçar a faixa.",
+                "Outro programa tomou o aparelho. A música está em pausa: toque de novo para continuar de onde parou.",
             ),
         }
     }
@@ -253,6 +263,9 @@ impl ex::Output for Learning {
     }
 }
 
+/// The card, and the start (its generation) its events are for.
+type Card = (ex::reserve::Reservation, Rc<Cell<u64>>);
+
 /// The exclusive player and the card, while the device is Onda's. The device is closed before the
 /// name is let go of, whatever way this goes away.
 struct Run {
@@ -265,11 +278,34 @@ struct Run {
     device: String,
     /// The index in the Fila of each track the exclusive player was given, in its order.
     map: Vec<usize>,
+    /// The track of `map` that the window knows to be sounding: the last one that was said to start.
+    playing: usize,
     /// Whether a track has started on the device since it was opened.
     started: bool,
     /// The name to show for the device, as the settings page names it.
     label: String,
+    /// Where the track starts again once the jumps stop coming; the device is closed meanwhile.
+    landing: Option<Landing>,
 }
+
+/// A jump in the last moments of a track, when the device has to be opened again for it.
+struct Landing {
+    /// The track, by its number in the Fila, and the place in it, in nanoseconds.
+    at: usize,
+    place: u64,
+    /// Tells the last jump from the ones before it.
+    nth: u32,
+}
+
+/// How long the card is Onda's at least, though the device closes at once. A sound server (WirePlumber)
+/// that let go of the card asks for it back a few milliseconds later, and only a refusal makes it forget
+/// the output it had: given the card at once, it makes a second output beside the one it remembers, with
+/// another name, and the system loses its default output.
+const HELD_AT_LEAST: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// How long a jump in the last moments of a track waits for another before the device is opened: a
+/// finger on the bar jumps at every movement, and each opening is a click of a real converter.
+const LANDING: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Drop for Run {
     fn drop(&mut self) {
@@ -280,6 +316,17 @@ impl Drop for Run {
             drop(reservation);
         }
     }
+}
+
+/// A request for the card on its way to the sound server. It is never cut short, even when nothing waits
+/// for it any more: the server may be letting go of the card at that moment, and the card must pass through
+/// the Onda for the server to see it go and come back (the output then keeps its name).
+struct CardRequest {
+    device: String,
+    /// The start (the generation) that waits for the card, and the track it starts.
+    owner: Rc<Cell<u64>>,
+    index: Rc<Cell<usize>>,
+    task: glib::JoinHandle<()>,
 }
 
 pub(super) struct Exclusive {
@@ -322,6 +369,14 @@ pub(super) struct Exclusive {
     /// The track (its id) that was asked for while the mode is on and whose file has not been read: it
     /// starts when the reading answers, as what it turns out to be.
     reading: Cell<Option<u64>>,
+    /// The card, on this device, kept while the device is closed for a file that is being read.
+    card: RefCell<Option<(String, Card)>>,
+    /// The card, on this device, given back but not yet let go of ([`HELD_AT_LEAST`]).
+    leaving: RefCell<Option<(String, Card)>>,
+    /// How long a card is held at least: [`HELD_AT_LEAST`], unless a test stretches it.
+    held_at_least: Cell<std::time::Duration>,
+    /// The request for the card that has not been answered.
+    card_request: RefCell<Option<CardRequest>>,
     /// Where a track is asked to be read ahead of the others waiting (the program's reader).
     reader: RefCell<Option<Rc<dyn Fn(Track)>>>,
     /// Told apart each time the device is asked for, so that an answer that comes late is dropped.
@@ -334,6 +389,13 @@ pub(super) struct Exclusive {
     /// Where the track being started on the device begins (the track's number in the Fila and the
     /// time): set by going on after the device was given back, taken when the device opens.
     start_at: Cell<Option<(usize, u64)>>,
+    /// Which track sounded when the mode was turned on, and where it was: a place that was heard is in the
+    /// file, whatever length the file claims.
+    heard_at: Cell<Option<(u64, u64)>>,
+    /// The song (its id) that was playing, or waiting in a pause, when the mode was turned on, and where it
+    /// goes on from: kept until it sounds on the device or something else starts. If the device does not
+    /// take it and the person sends it to the shared mode, it goes on there from this place.
+    going_on: Cell<Option<(u64, u64)>>,
     last_notice: RefCell<Option<Notice>>,
     /// The end of the socket the exclusive player's thread writes to; its other end is watched.
     wake: UnixStream,
@@ -368,12 +430,18 @@ impl Exclusive {
                 confirmed: RefCell::default(),
                 waiting: Cell::new(None),
                 reading: Cell::new(None),
+                card: RefCell::new(None),
+                leaving: RefCell::new(None),
+                held_at_least: Cell::new(HELD_AT_LEAST),
+                card_request: RefCell::new(None),
                 reader: RefCell::new(None),
                 generation: Cell::new(0),
                 run: RefCell::default(),
                 signal: RefCell::new(Signal::Off),
                 held_at: Cell::new(None),
                 start_at: Cell::new(None),
+                heard_at: Cell::new(None),
+                going_on: Cell::new(None),
                 last_notice: RefCell::default(),
                 wake,
             },
@@ -450,7 +518,7 @@ impl Player {
 
     /// The repeat or the shuffle changed while the device is Onda's: the piece is handed what follows
     /// the track it plays in the new order, with the device open and that track untouched. Only when
-    /// the piece has already gone on to the next track (its last moments) is it started again from
+    /// the piece has already written all of that track (its last moments) is it started again from
     /// the track playing, from where it is (a short gap, once); paused, the device is then given back
     /// and going on starts it the same way.
     pub(super) fn reorder_exclusive(&self) {
@@ -459,15 +527,12 @@ impl Player {
         }
         match self.state() {
             State::Playing => {
-                if let Some(at) = self.current() {
-                    let place = self.exclusive_position();
-                    self.play_index_from(at, place);
+                if let Some((at, place)) = self.heard() {
+                    self.play_index_from(at, Some(place));
                 }
             }
             State::Paused => {
-                let at = self.exclusive_position();
-                self.give_back();
-                self.ex().held_at.set(at);
+                self.exclusive_pause();
             }
             State::Stopped => {}
         }
@@ -492,7 +557,11 @@ impl Player {
         let Some(run) = run.as_mut() else {
             return false;
         };
-        if !run.player.as_ref().is_some_and(|player| player.follow_with(playing, paths)) {
+        if !run
+            .player
+            .as_ref()
+            .is_some_and(|player| player.follow_with(playing, paths))
+        {
             return false;
         }
         run.map.truncate(playing + 1);
@@ -588,17 +657,20 @@ impl Player {
     /// A track asked for while the mode is on, whose file is not read: its kind is only a guess from
     /// its name, so nothing starts, in any mode. It is the current one and the state says playing
     /// (the person asked), the button says the device is not Onda's yet, the Sinal is off and there is
-    /// no position; the reader is asked for this file first.
+    /// no position but the one of a jump asked for meanwhile; the reader is asked for this file first.
     pub(super) fn wait_for_reading(&self, index: usize) {
         let track = {
             let mut shared = self.0.shared.lock().expect("the Fila's lock");
             shared.pending.clear();
+            // the place asked for in what played before is not of this one
+            shared.starting = None;
+            shared.asked = None;
             shared.queue.current = Some(index);
             shared.built_video = false;
             shared.queue.tracks[index].clone()
         };
         let _ = self.0.playbin.set_state(gstreamer::State::Null);
-        self.give_back();
+        self.give_back_but_the_card();
         self.ex().reading.set(Some(track.id));
         self.emit(Event::Current(Some(index)));
         self.set_state(State::Playing);
@@ -613,12 +685,18 @@ impl Player {
     /// the Fila goes on.
     pub(super) fn reading_answered(&self, at: usize) {
         self.ex().reading.set(None);
-        let failed = self.0.shared.lock().expect("the Fila's lock").queue.tracks[at]
-            .problem
-            .clone();
+        let (failed, length, id) = {
+            let shared = self.0.shared.lock().expect("the Fila's lock");
+            let track = &shared.queue.tracks[at];
+            (track.problem.clone(), track.duration, track.id)
+        };
         self.emit(Event::Queue);
         let Some(reason) = failed else {
-            return self.play_index(at);
+            // a jump asked for before the length was known, past the end: it is not made
+            let place = self.held_position().filter(|&ns| {
+                length.is_none_or(|end| ns < end) || self.ex().heard_at.get() == Some((id, ns))
+            });
+            return self.play_index_from(at, place);
         };
         self.emit(Event::Failed(at, reason));
         let next = self.0.shared.lock().expect("the Fila's lock").queue.following(at);
@@ -771,7 +849,7 @@ impl Player {
             return;
         };
         ex.answer.set(Some(answer));
-        self.play_index(at);
+        self.play_index_from(at, self.going_on(at));
         self.emit(Event::Queue);
     }
 
@@ -1031,16 +1109,18 @@ impl Player {
     }
 
     /// Whether the current track is the device's to play: the mode is on, it is music, and it is not
-    /// one the person sent to the shared mode.
+    /// one the person sent to the shared mode, nor one that goes on there until the volume warning is answered.
     pub(super) fn on_device_mode(&self) -> bool {
         self.ex().wanted.get()
             && !self.ex().diverted.get()
+            && !(self.waiting_for_confirmation() && self.state() != State::Stopped)
             && self.current_track().is_some_and(|track| !track.video)
     }
 
     /// Whether the position of the current track can be moved.
     pub fn can_seek(&self) -> bool {
-        self.state() != State::Stopped && self.duration().is_some()
+        // while the file is read its length is not known, and a jump is kept until it is
+        self.state() != State::Stopped && (self.duration().is_some() || self.waiting_for_reading())
     }
 
     fn say(&self, notice: Notice) {
@@ -1051,43 +1131,69 @@ impl Player {
         self.emit(Event::Notice(notice));
     }
 
-    /// The button: turns the exclusive mode on or off. Turning it on while music plays stops that and
-    /// starts the current track again from its beginning on the device (after the person confirmed
-    /// the volume warning); turning it off while the device plays does the same in the shared mode.
+    /// The button: turns the exclusive mode on or off. Turning it on while music plays goes on
+    /// with it on the device, from where it was (after the person confirmed the volume warning); turning it
+    /// off while the device plays goes on in the shared mode, from where it was. A paused track
+    /// stays where it is, either way, and goes on from there.
     pub fn set_exclusive(&self, on: bool) {
         let ex = self.ex();
         if on == ex.wanted.get() || (on && !self.exclusive_available()) {
             return;
         }
+        if !on {
+            // the sound may have gone on to the next song, or the device away, and not been read of yet
+            self.exclusive_events();
+        }
+        let music = self.current_track().is_some_and(|track| !track.video);
+        // what sounds in the shared mode already (the question waits, or the device does not take it) is
+        // left as it is when the mode is turned off
+        let changes = music && (on || self.on_device_mode());
+        // a song that waited, was asked for and waits for the answer: with the mode off it waits again
+        let asked = (!on && self.waiting_for_confirmation() && self.state() == State::Stopped)
+            .then(|| self.held_position())
+            .flatten();
+        let place = asked.or(self.position());
         ex.wanted.set(on);
-        // a place kept for going on belongs to the mode as it was
-        ex.held_at.set(None);
+        // a song that waits goes on from there in the other mode; it is said before anybody is told
+        ex.held_at
+            .set(place.filter(|_| changes && (asked.is_some() || self.state() == State::Paused)));
         ex.start_at.set(None);
+        let here = self.current_track().map(|track| track.id).zip(place);
+        // turned off again before the file is read, and no jump in between: it is the place that was heard
+        let before = ex.heard_at.replace(here.filter(|_| on));
+        let heard = here.is_some() && before == here;
+        ex.going_on.set(here);
+        if asked.is_some() {
+            self.set_state(State::Paused);
+        }
         if on {
             // what the device took earlier in this session is known: the Fila is compared with it now
             self.mark_refused();
             self.emit(Event::Mode);
             let current = self.current();
-            let music = self.current_track().is_some_and(|track| !track.video);
             let unread = self.current_track().is_some_and(|track| !track.read);
             match (self.state(), current) {
                 // what plays has not been read: it does not go on, it starts again once it has been
-                (State::Playing, Some(at)) if unread => self.play_index(at),
-                (State::Playing, Some(_)) if music => self.start_exclusive(Waiting::Current, true),
+                (State::Playing, Some(at)) if unread => self.play_index_from(at, place),
+                (State::Playing, Some(at)) if music => {
+                    // until the question is answered it plays on, and its place with it
+                    if self.exclusive_confirmed() {
+                        self.set_start_place(at, place);
+                    }
+                    self.start_exclusive(Waiting::Current, true);
+                }
                 (State::Paused, Some(_)) if music => {
                     // a paused track of the shared mode does not go on there: the next play starts it
-                    // again from its beginning on the device
-                    let _ = self.0.playbin.set_state(gstreamer::State::Null);
-                    self.set_state(State::Stopped);
+                    // on the device, from the same place
+                    self.wait_out_of_the_pipeline(place);
                 }
                 _ => {}
             }
         } else {
             // a track that waited for its file to be read starts now, in the shared mode, as what it is
             let was_reading = self.waiting_for_reading();
-            let was_playing = was_reading
-                || (self.state() == State::Playing && self.current_track().is_some_and(|t| !t.video));
-            let was_paused = self.state() == State::Paused && self.current_track().is_some_and(|t| !t.video);
+            let was_playing = was_reading || (changes && self.state() == State::Playing);
+            let was_paused = changes && self.state() == State::Paused;
             // what was chosen while the mode was on holds from here: the next start uses it
             if let Some(chosen) = ex.pending.take() {
                 *ex.settings.borrow_mut() = chosen;
@@ -1097,28 +1203,38 @@ impl Player {
             ex.level.set(None);
             self.forget_answer();
             self.give_back();
-            for track in self
-                .0
-                .shared
-                .lock()
-                .expect("the Fila's lock")
-                .queue
-                .tracks
-                .iter_mut()
             {
-                track.refusal = None;
+                let mut shared = self.0.shared.lock().expect("the Fila's lock");
+                // what follows a song the device did not take is of the shared mode too
+                shared.no_joint = false;
+                for track in &mut shared.queue.tracks {
+                    track.refusal = None;
+                    if std::mem::take(&mut track.only_exclusive) {
+                        (track.problem, track.failure) = (None, None);
+                    }
+                }
             }
             self.emit(Event::Queue);
             self.emit(Event::Mode);
             if was_playing {
-                // the same track, from its beginning, in the shared mode
+                // the same track goes on in the shared mode
                 if let Some(at) = self.current() {
-                    self.play_index(at);
+                    self.play_index_from(at, place);
+                    self.0.shared.lock().expect("the Fila's lock").place_unsure = was_reading && !heard;
                 }
             } else if was_paused {
-                let _ = self.0.playbin.set_state(gstreamer::State::Null);
-                self.set_state(State::Stopped);
+                // it goes on from there when the person asks, in the shared mode
+                self.wait_out_of_the_pipeline(place);
             }
+        }
+    }
+
+    /// The paused song goes on from `place` by a new start: the shared pipeline goes down.
+    fn wait_out_of_the_pipeline(&self, place: Option<u64>) {
+        let _ = self.0.playbin.set_state(gstreamer::State::Null);
+        self.ex().held_at.set(place);
+        if place.is_none() {
+            self.set_state(State::Stopped);
         }
     }
 
@@ -1129,12 +1245,40 @@ impl Player {
         if let Some(device) = self.exclusive_device() {
             ex.confirmed.borrow_mut().insert(device);
         }
+        // where the song that sounds in the shared mode is, if one does
+        let place = self.position();
+        // the Fila went on to a video while the question waited: it stays as it is, in the shared mode
+        let video = self
+            .current_track()
+            .is_some_and(|track| track.read && track.video);
+        if video && ex.waiting.get() == Some(Waiting::Current) {
+            ex.waiting.set(None);
+            return self.emit(Event::Mode);
+        }
+        if ex.waiting.get() == Some(Waiting::Current) {
+            // it goes on from here, also when the Fila went on to it while the question waited; if nothing
+            // sounds any more, it starts from its beginning
+            let here = self.current_track().map(|track| track.id).zip(place);
+            ex.going_on.set(here);
+            // what sounds was heard there, whatever its file claims; in one still being read it is a jump
+            ex.heard_at.set(here.filter(|_| !self.waiting_for_reading()));
+        }
+        // paused while the question waited: it goes on on the device when the person asks
+        if self.waiting_for_confirmation() && self.state() == State::Paused {
+            ex.waiting.set(None);
+            self.wait_out_of_the_pipeline(place);
+            return self.emit(Event::Mode);
+        }
         if let Some(waiting) = ex.waiting.take() {
             let at = match waiting {
                 Waiting::Index(at) => Some(at),
                 Waiting::Current => self.current(),
             };
             if let Some(at) = at.filter(|_| ex.wanted.get()) {
+                // the place is that of the current track, which may not be the one that waited
+                if place.is_some() && self.current() == Some(at) {
+                    self.set_start_place(at, place);
+                }
                 self.begin(at);
             }
         }
@@ -1142,8 +1286,8 @@ impl Player {
 
     /// The answer "cancel": the button goes back to off and nothing starts.
     pub fn cancel_exclusive(&self) {
-        self.ex().waiting.set(None);
         self.set_exclusive(false);
+        self.ex().waiting.set(None);
     }
 
     /// A track of music asked for while the mode is on: the warning first, if it was not given yet.
@@ -1174,6 +1318,9 @@ impl Player {
         {
             let mut shared = self.0.shared.lock().expect("the Fila's lock");
             shared.pending.clear();
+            shared.starting = None;
+            shared.asked = None;
+            shared.joined.clear();
             shared.queue.current = Some(index);
         }
         self.emit(Event::Current(Some(index)));
@@ -1185,22 +1332,22 @@ impl Player {
         let ex = self.ex();
         if !self.0.shared.lock().expect("the Fila's lock").queue.tracks[index].read {
             // the kind of this one is still a guess: it is read first
-            return self.play_index(index);
+            return self.play_index_from(index, self.going_on(index));
         }
         if self.refused_by_device(index) {
             // what the person answered about the tracks the device does not take decides
-            return self.play_index(index);
+            return self.play_index_from(index, self.going_on(index));
         }
         // nothing plays in the shared mode from here on
         let _ = self.0.playbin.set_state(gstreamer::State::Null);
-        self.0.shared.lock().expect("the Fila's lock").pending.clear();
-        // the card stays Onda's from one start to the next on the same device: let go of in between,
-        // the sound server takes it back at once and may not let go again in time
-        let kept = self.exclusive_device().and_then(|device| {
-            let mut run = ex.run.borrow_mut();
-            let run = run.as_mut().filter(|run| run.device == device)?;
-            Some((run.reservation.take()?, run.owner.clone()))
-        });
+        {
+            let mut shared = self.0.shared.lock().expect("the Fila's lock");
+            shared.pending.clear();
+            shared.starting = None;
+            shared.asked = None;
+            shared.joined.clear();
+        }
+        let kept = self.take_card();
         self.give_back();
         let generation = ex.generation.get() + 1;
         ex.generation.set(generation);
@@ -1218,7 +1365,16 @@ impl Player {
         };
         if let Some((reservation, owner)) = kept {
             owner.set(generation);
+            reservation.set_playing(true);
             return self.open(index, device, Some(reservation), owner, generation);
+        }
+        if let Some(request) = &*ex.card_request.borrow()
+            && request.device == device
+        {
+            // the server is being asked for this very card: what it answers serves this start
+            request.owner.set(generation);
+            request.index.set(index);
+            return;
         }
         let owner = Rc::new(Cell::new(generation));
         match ex::card_of(&device, ex::card_by_id) {
@@ -1227,16 +1383,32 @@ impl Player {
                 let bus = ex.bus.borrow().clone();
                 let weak = Rc::downgrade(&self.0);
                 let on_event = self.reservation_events(owner.clone());
-                glib::MainContext::ref_thread_default().spawn_local(async move {
+                let index = Rc::new(Cell::new(index));
+                let (asked_of, waits, starts) = (device.clone(), owner.clone(), index.clone());
+                let task = glib::MainContext::ref_thread_default().spawn_local(async move {
                     let outcome =
                         ex::reserve::reserve(bus.as_ref(), card, APPLICATION, PRIORITY, on_event).await;
                     let Some(inner) = weak.upgrade() else {
                         return;
                     };
                     let player = Player(inner);
+                    player.ex().card_request.replace(None);
+                    if let ex::reserve::Outcome::Busy(who) | ex::reserve::Outcome::NoAnswer(who) = &outcome {
+                        eprintln!("koema-onda: the exclusive mode: {who}");
+                    }
+                    let (index, generation) = (index.get(), owner.get());
                     if player.ex().generation.get() != generation {
-                        // the person went on to something else while the server was asked: the
-                        // reservation, if one was made, is given back by dropping it here
+                        // the person went on to something else while the server was asked
+                        match outcome {
+                            ex::reserve::Outcome::Held(reservation) => {
+                                player.let_go_of(device, (reservation, owner));
+                            }
+                            // nobody waits for a notice any more, which would have written it in the log
+                            ex::reserve::Outcome::Failed(why) => {
+                                eprintln!("koema-onda: the exclusive mode: {why}");
+                            }
+                            _ => {}
+                        }
                         return;
                     }
                     match outcome {
@@ -1246,11 +1418,20 @@ impl Player {
                             player.open(index, device, Some(reservation), owner, generation);
                         }
                         ex::reserve::Outcome::NoBus => player.open(index, device, None, owner, generation),
-                        ex::reserve::Outcome::Busy => player.cannot_play(Notice::Busy),
-                        ex::reserve::Outcome::NoAnswer => player.cannot_play(Notice::NoAnswer),
+                        ex::reserve::Outcome::Busy(_) => player.cannot_play(Notice::Busy),
+                        ex::reserve::Outcome::NoAnswer(_) => player.cannot_play(Notice::NoAnswer),
                         ex::reserve::Outcome::Failed(why) => player.cannot_play(Notice::BusFailed(why)),
                     }
                 });
+                let request = CardRequest {
+                    device: asked_of,
+                    owner: waits,
+                    index: starts,
+                    task,
+                };
+                if let Some(other) = ex.card_request.replace(Some(request)) {
+                    other.task.abort(); // of another device
+                }
             }
         }
     }
@@ -1267,6 +1448,7 @@ impl Player {
             if player.ex().generation.get() != owner.get() {
                 return;
             }
+            let place = player.place_now();
             // told first, before the name is let go of: the device is closed here, in the callback
             let mut run = player.ex().run.borrow_mut().take();
             let reservation = run.as_mut().and_then(|run| run.reservation.take());
@@ -1276,6 +1458,7 @@ impl Player {
                 glib::MainContext::ref_thread_default().spawn_local(async move { drop(reservation) });
             }
             *player.ex().signal.borrow_mut() = Signal::Off;
+            player.ex().held_at.set(Some(place));
             player.stopped_by_the_device(match event {
                 ex::reserve::Event::Released => Notice::Released,
                 ex::reserve::Event::Lost => Notice::Taken,
@@ -1285,7 +1468,7 @@ impl Player {
 
     /// What the exclusive player is handed from the track `index` of the Fila: the files, and the
     /// index in the Fila of each.
-    fn exclusive_run_from(&self, index: usize) -> (Vec<PathBuf>, Vec<usize>) {
+    fn exclusive_run_from(&self, index: usize) -> (Vec<ex::Piece>, Vec<usize>) {
         let ex = self.ex();
         let shared = self.0.shared.lock().expect("the Fila's lock");
         // from this track on, in the play order (the Fila's, or the drawn one), going round or
@@ -1309,9 +1492,16 @@ impl Player {
             }
             Take::Yes
         });
-        let paths: Vec<PathBuf> = map
+        // a song of a cue sheet is a stretch of its file
+        let paths: Vec<ex::Piece> = map
             .iter()
-            .map(|&at| shared.queue.tracks[at].path.clone())
+            .map(|&at| {
+                let track = &shared.queue.tracks[at];
+                ex::Piece {
+                    path: track.path.clone(),
+                    span: track.cue,
+                }
+            })
             .collect();
         (paths, map)
     }
@@ -1332,12 +1522,16 @@ impl Player {
             || ex.generation.get() != generation
             || !ex.wanted.get()
         {
-            drop(reservation);
+            if let Some(reservation) = reservation {
+                self.let_go_of(device, (reservation, owner));
+            }
             return;
         }
         let (paths, map) = self.exclusive_run_from(index);
         if paths.is_empty() {
-            drop(reservation);
+            if let Some(reservation) = reservation {
+                self.let_go_of(device, (reservation, owner));
+            }
             self.end_of_queue();
             return;
         }
@@ -1355,7 +1549,7 @@ impl Player {
         let from = ex
             .start_at
             .take()
-            .filter(|(at, _)| *at == index)
+            .filter(|&(at, ns)| at == index && ns > 0)
             .map(|(_, ns)| (0, ns));
         // unless the person said to skip them, the player ends at a track the device refuses that was not
         // known beforehand, so that nothing after it is written before the question is answered
@@ -1374,40 +1568,107 @@ impl Player {
             owner,
             device,
             map,
+            playing: 0,
             started: false,
             label,
+            landing: None,
         });
         *ex.signal.borrow_mut() = Signal::Off;
         self.emit(Event::Mode);
     }
 
-    /// The device could not be had: nothing plays, the button stays on, and the program says why.
+    /// The device could not be had: nothing plays, the button stays on, and the program says why. A track
+    /// that was going on after a pause is paused again, where it was.
     fn cannot_play(&self, notice: Notice) {
-        self.set_state(State::Stopped);
+        let place = self.ex().start_at.take().map(|(_, ns)| ns);
+        self.ex().held_at.set(place);
+        self.set_state(if place.is_some() {
+            State::Paused
+        } else {
+            State::Stopped
+        });
         self.emit(Event::Mode);
         self.say(notice);
     }
 
     /// The device is gone from the program (taken, lost, dead): the music pauses and says so, and
-    /// nothing starts again by itself.
+    /// nothing starts again by itself. The place is kept by who calls this, before the device is closed.
     fn stopped_by_the_device(&self, notice: Notice) {
         self.set_state(State::Paused);
         self.emit(Event::Mode);
         self.say(notice);
     }
 
+    /// The card, if it is Onda's on the device chosen now. It stays Onda's from one start to the next: let
+    /// go of in between, the sound server takes it back at once and may not let go again in time.
+    fn take_card(&self) -> Option<Card> {
+        let ex = self.ex();
+        let device = self.exclusive_device()?;
+        if let Some(run) = ex.run.borrow_mut().as_mut().filter(|run| run.device == device) {
+            return Some((run.reservation.take()?, run.owner.clone()));
+        }
+        let leaving = || ex.leaving.borrow_mut().take_if(|(of, _)| *of == device);
+        let (of, card) = ex.card.borrow_mut().take().or_else(leaving)?;
+        // while nothing played it may have been taken by force
+        (of == device && card.0.is_held()).then_some(card)
+    }
+
+    /// Closes the device and keeps the card for the track that comes next, if it turns out to be music.
+    fn give_back_but_the_card(&self) {
+        let card = self.exclusive_device().zip(self.take_card());
+        self.give_back();
+        *self.ex().card.borrow_mut() = card;
+    }
+
     /// Closes the device, then lets go of the card (in this order); the exclusive player is no more.
-    /// Also cancels a request for the card that has not been answered.
+    /// A request for the card that has not been answered starts nothing any more.
     pub(super) fn give_back(&self) {
         let ex = self.ex();
         ex.generation.set(ex.generation.get() + 1);
-        let run = ex.run.borrow_mut().take();
+        let mut run = ex.run.borrow_mut().take();
         let was_open = run.is_some();
-        drop(run);
+        let card = run.as_mut().and_then(|run| {
+            let reservation = run.reservation.take()?;
+            Some((run.device.clone(), (reservation, run.owner.clone())))
+        });
+        drop(run); // the device closes here
+        let kept = ex.card.borrow_mut().take();
+        for (device, card) in card.into_iter().chain(kept) {
+            self.let_go_of(device, card);
+        }
         if was_open || *ex.signal.borrow() != Signal::Off {
             *ex.signal.borrow_mut() = Signal::Off;
             self.emit(Event::Mode);
         }
+    }
+
+    /// Only for the tests: holds a card just had this many times longer, so that a slow machine still
+    /// comes in time.
+    #[cfg(feature = "test-hooks")]
+    pub fn stretch_the_hold_of_the_card(&self, times: u32) {
+        self.ex().held_at_least.set(HELD_AT_LEAST * times);
+    }
+
+    /// Lets go of the card, whose device is closed: at once, or as soon as the sound server has seen it go.
+    fn let_go_of(&self, device: String, card: Card) {
+        let Some(left) = self.ex().held_at_least.get().checked_sub(card.0.held_for()) else {
+            return;
+        };
+        card.0.set_playing(true); // whoever asks in the meantime is refused
+        let (owner, weak) = (card.1.clone(), Rc::downgrade(&self.0));
+        self.ex().leaving.replace(Some((device, card)));
+        glib::MainContext::ref_thread_default().spawn_local(async move {
+            glib::timeout_future(left).await;
+            if let Some(inner) = weak.upgrade() {
+                let ex = &Player(inner).0.exclusive;
+                // unless a start took it up again meanwhile
+                let card = ex
+                    .leaving
+                    .borrow_mut()
+                    .take_if(|(_, card)| Rc::ptr_eq(&card.1, &owner));
+                drop(card);
+            }
+        });
     }
 
     /// Whether the device is Onda's now.
@@ -1415,26 +1676,48 @@ impl Player {
         self.ex().run.borrow().is_some()
     }
 
-    /// Pauses the device; if it is not Onda's yet (the card is being asked for), the request is dropped
-    /// and going on asks again.
+    /// Pauses the device; if it is not Onda's yet (the card is being asked for), what the
+    /// server answers starts nothing, and going on is from the same place.
     pub(super) fn exclusive_pause(&self) {
-        let paused = self
+        if let Some(player) = self
             .ex()
             .run
             .borrow()
             .as_ref()
             .and_then(|run| run.player.as_ref())
-            .map(|player| player.pause())
-            .is_some();
-        if !paused {
-            self.give_back();
-            return;
+        {
+            player.pause();
         }
         // the device goes back to the system at once, so that its other sounds play while the music
         // waits; going on asks for it again and the track goes on where it was
-        let at = self.exclusive_position();
+        self.give_back_and_keep_the_place();
+    }
+
+    /// Closes the device; the track goes on from where it is when the person asks.
+    fn give_back_and_keep_the_place(&self) {
+        let at = self.place_now();
         self.give_back();
-        self.ex().held_at.set(at);
+        self.ex().held_at.set(Some(at));
+    }
+
+    /// Where the track is, in nanoseconds, just before the device is closed: the track that sounds is the
+    /// current one from here.
+    fn place_now(&self) -> u64 {
+        match self.heard() {
+            Some((at, place)) => {
+                // the sound may have gone on to the next track before the window heard of it
+                let changed = {
+                    let mut shared = self.0.shared.lock().expect("the Fila's lock");
+                    shared.queue.current.replace(at) != Some(at)
+                };
+                if changed {
+                    self.emit(Event::Current(Some(at)));
+                }
+                place
+            }
+            // the card is still being asked for: at the first start the place is the beginning
+            None => self.held_position().unwrap_or(0),
+        }
     }
 
     /// Goes on after a pause: on the device if it is still Onda's, else from where the track was (the
@@ -1461,23 +1744,63 @@ impl Player {
     /// Moves to `nanoseconds` in the current track of the exclusive mode: on the device if it is
     /// Onda's (it keeps playing or stays paused, as it was), else the place the track goes on from.
     pub(super) fn exclusive_seek(&self, nanoseconds: u64) {
-        let moved = {
-            let run = self.ex().run.borrow();
-            match run.as_ref().and_then(|run| run.player.as_ref()) {
-                Some(player) => {
-                    player.seek_time(player.position().index, nanoseconds);
-                    true
-                }
-                None if self.ex().held_at.get().is_some() => {
-                    self.ex().held_at.set(Some(nanoseconds));
-                    true
-                }
-                None => false,
+        // for the track the window shows: if the sound has gone on to the next, that one is not moved
+        let sought = self.ex().run.borrow().as_ref().and_then(|run| {
+            if run.landing.is_some() {
+                return Some(ex::Sought::AllWritten);
             }
+            let player = run.player.as_ref()?;
+            Some(player.seek_time(run.playing, nanoseconds))
+        });
+        let moved = match (sought, self.current()) {
+            (Some(ex::Sought::Made), _) => true,
+            (Some(ex::Sought::No), _) | (_, None) => false,
+            // the device only holds its end: it starts again from there
+            (Some(ex::Sought::AllWritten), Some(at)) => {
+                self.land(at, nanoseconds);
+                true
+            }
+            (None, _) if self.ex().held_at.get().is_some() => {
+                self.ex().held_at.set(Some(nanoseconds));
+                true
+            }
+            // the file is being read or the card asked for: the track starts there when the device opens
+            (None, Some(at)) if self.state() == State::Playing => {
+                self.set_start_place(at, Some(nanoseconds));
+                self.keep_going_on(at, Some(nanoseconds));
+                true
+            }
+            _ => false,
         };
         if moved {
             self.emit(Event::Seeked(nanoseconds));
         }
+    }
+
+    /// The track `at` starts again from `place` when no other jump has come for a while. The device is
+    /// closed at once, and the card stays Onda's.
+    fn land(&self, at: usize, place: u64) {
+        let (player, nth) = {
+            let mut run = self.ex().run.borrow_mut();
+            let Some(run) = run.as_mut() else { return };
+            let nth = run.landing.as_ref().map_or(0, |before| before.nth + 1);
+            run.landing = Some(Landing { at, place, nth });
+            (run.player.take(), nth)
+        };
+        drop(player);
+        let weak = Rc::downgrade(&self.0);
+        glib::MainContext::ref_thread_default().spawn_local(async move {
+            glib::timeout_future(LANDING).await;
+            let Some(inner) = weak.upgrade() else { return };
+            let player = Player(inner);
+            let last = player.ex().run.borrow().as_ref().and_then(|run| {
+                let landing = run.landing.as_ref().filter(|landing| landing.nth == nth)?;
+                Some((landing.at, landing.place))
+            });
+            if let Some((at, place)) = last {
+                player.play_index_from(at, Some(place));
+            }
+        });
     }
 
     /// Something else was asked for: the place a paused track would have gone on from is forgotten.
@@ -1491,9 +1814,30 @@ impl Player {
         self.ex().start_at.set(place.map(|ns| (index, ns)));
     }
 
-    /// Where the track is while the device is not Onda's, paused: where it goes on from.
+    /// Where the track `index` goes on from, when it is the one that was playing as the mode was turned on.
+    pub(super) fn going_on(&self, index: usize) -> Option<u64> {
+        let (id, place) = self.ex().going_on.get()?;
+        let shared = self.0.shared.lock().expect("the Fila's lock");
+        (shared.queue.tracks.get(index)?.id == id).then_some(place)
+    }
+
+    /// The track `index` starts, from `place` when there is one: the song that was playing as the mode was
+    /// turned on goes on from there; any other start, or one from the beginning, forgets it. Whether it is
+    /// that song.
+    pub(super) fn keep_going_on(&self, index: usize, place: Option<u64>) -> bool {
+        let kept = self.going_on(index).and(place);
+        let going_on = self.ex().going_on.take();
+        self.ex()
+            .going_on
+            .set(going_on.zip(kept).map(|((id, _), place)| (id, place)));
+        kept.is_some()
+    }
+
+    /// Where the track is while the device is not Onda's: where it goes on from when the person asks, or
+    /// where it starts once the card that was asked for is had.
     pub(super) fn held_position(&self) -> Option<u64> {
-        self.ex().held_at.get()
+        let ex = self.ex();
+        ex.held_at.get().or(ex.start_at.get().map(|(_, ns)| ns))
     }
 
     /// The clock: the device's volume moved from outside is followed. The program calls this once
@@ -1504,13 +1848,20 @@ impl Player {
 
     /// Where the current track is on the device, in nanoseconds.
     pub(super) fn exclusive_position(&self) -> Option<u64> {
+        self.heard().map(|(_, place)| place)
+    }
+
+    /// The track that sounds on the device (its number in the Fila), and where in it, in nanoseconds.
+    fn heard(&self) -> Option<(usize, u64)> {
         let run = self.ex().run.borrow();
-        let player = run.as_ref()?.player.as_ref()?;
-        let position = player.position();
-        Some(match position.rate {
-            0 => 0,
-            rate => (u128::from(position.frames) * 1_000_000_000 / u128::from(rate)) as u64,
-        })
+        let run = run.as_ref()?;
+        if let Some(landing) = &run.landing {
+            return Some((landing.at, landing.place));
+        }
+        let position = run.player.as_ref()?.position();
+        let rate = u128::from(position.rate.max(1));
+        let place = (u128::from(position.frames) * 1_000_000_000 / rate) as u64;
+        Some((*run.map.get(position.index)?, place))
     }
 
     /// Reads what the exclusive player has said, on the main thread.
@@ -1528,7 +1879,7 @@ impl Player {
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     // the thread ended and said nothing: it died
-                    self.give_back();
+                    self.give_back_and_keep_the_place();
                     self.stopped_by_the_device(Notice::Stopped);
                     return;
                 }
@@ -1555,6 +1906,7 @@ impl Player {
                 let Some(at) = at(index) else { return };
                 if let Some(run) = self.ex().run.borrow_mut().as_mut() {
                     run.started = true;
+                    run.playing = index;
                 }
                 let changed = {
                     let mut shared = self.0.shared.lock().expect("the Fila's lock");
@@ -1563,6 +1915,7 @@ impl Player {
                 if changed {
                     self.emit(Event::Current(Some(at)));
                 }
+                self.ex().going_on.set(None);
                 *self.ex().signal.borrow_mut() = Signal::started(file, &agreement, guarantee);
                 // the device has said what it takes: what is left of the Fila is compared with it
                 self.mark_refused();
@@ -1587,15 +1940,24 @@ impl Player {
                     // the player stopped here: the person's answer (or the question) comes first
                     _ => {
                         self.give_back();
-                        self.play_index(at);
+                        self.play_index_from(at, self.going_on(at));
                     }
                 }
             }
             ex::Event::TrackFailed { index, error } => {
                 let Some(at) = at(index) else { return };
-                self.0.shared.lock().expect("the Fila's lock").queue.tracks[at].problem = Some(error.clone());
+                {
+                    let mut shared = self.0.shared.lock().expect("the Fila's lock");
+                    let track = &mut shared.queue.tracks[at];
+                    (track.problem, track.only_exclusive) = (Some(error.clone()), true);
+                }
                 self.emit(Event::Queue);
                 self.emit(Event::Failed(at, error));
+            }
+            ex::Event::FileEnded { index, nanoseconds } => {
+                if let Some(at) = at(index) {
+                    self.file_ended(at, nanoseconds);
+                }
             }
             ex::Event::Underrun { .. } => {
                 if let Signal::On { broken, .. } = &mut *self.ex().signal.borrow_mut() {
@@ -1608,12 +1970,8 @@ impl Player {
             ex::Event::Ended(ex::EndReason::QueueDone) => self.exclusive_queue_done(),
             ex::Event::Ended(ex::EndReason::DeviceLost { error, .. }) => {
                 let started = self.ex().run.borrow().as_ref().is_some_and(|run| run.started);
-                self.give_back();
-                self.stopped_by_the_device(if started {
-                    Notice::DeviceLost(error.message)
-                } else {
-                    Notice::CannotOpen(error.message)
-                });
+                self.give_back_and_keep_the_place();
+                self.stopped_by_the_device(Notice::of_a_loss(started, error.message));
             }
         }
     }
@@ -1627,7 +1985,7 @@ impl Player {
             .borrow()
             .as_ref()
             .and_then(|run| run.map.last().copied());
-        self.give_back();
+        self.give_back_but_the_card();
         let next = {
             let shared = self.0.shared.lock().expect("the Fila's lock");
             last.and_then(|last| shared.queue.after_end(last))

@@ -27,14 +27,16 @@ use koema_onda::{
 use names::has_label;
 use onda_exclusivo::{Capabilities, DeviceError, DeviceFormat, Output, Sample, Sink, Written};
 
-/// A device that keeps what it is given, and takes 16 bits at 44.1 and 48 kHz.
+/// A device that keeps what it is given, and takes 16 bits at 44.1 and 48 kHz. While the second lock is
+/// held it does not answer what it takes: a slow device.
 #[derive(Clone, Default)]
-struct Device(Arc<Mutex<Vec<u8>>>);
+struct Device(Arc<Mutex<Vec<u8>>>, Arc<Mutex<()>>);
 
 struct Writes(Device);
 
 impl Output for Device {
     fn capabilities(&mut self, _: u32) -> Result<Capabilities, DeviceError> {
+        drop(self.1.lock().unwrap());
         Ok(Capabilities {
             samples: vec![Sample::S16],
             rates: vec![44100, 48000],
@@ -229,7 +231,16 @@ fn the_button_the_warning_the_sinal_and_what_the_mode_takes_away_are_on_the_scre
     player.play();
     pump(&context, 300);
     let warning = ui.warning().expect("the warning again");
+    // the device is slow to answer, so the bar has shown the first track (one second long) by the time the
+    // device refuses it
+    let slow = device.1.lock().unwrap();
     warning.go.emit_clicked();
+    wait(&context, 20, "the bar follows the first track", || {
+        ui.bar.position.is_sensitive() && player.position().is_some()
+    });
+    pump(&context, 300);
+    assert_eq!(ui.bar.position.adjustment().upper(), 1.0);
+    drop(slow);
     // the first track is one the device does not take (96 kHz), and nobody knew beforehand: when its
     // turn comes the person is asked, and the answer "Pular estas" goes on to the next
     wait(&context, 20, "the question about the refused track", || {
@@ -315,6 +326,23 @@ fn the_button_the_warning_the_sinal_and_what_the_mode_takes_away_are_on_the_scre
     wait(&context, 20, "the shared sink plays it", || {
         shared.frames() > 1000
     });
+    // at every change of track the slider is measured for the new one before anything else happens (the
+    // loop does not turn here): a click then goes where it falls in the track that plays, not where it
+    // would in the one before, longer or shorter
+    let slider = ui.bar.position.adjustment();
+    pump(&context, 300);
+    assert!(slider.upper() == 6.0 && slider.value() > 0.0);
+    for (index, seconds) in [(0, 1.0), (1, 6.0)] {
+        player.play_index(index);
+        assert_eq!((slider.upper(), slider.value()), (seconds, 0.0), "track {index}");
+    }
+    // the Fila ends and its first track is the current one again: nothing plays, so nothing can be moved
+    wait(&context, 20, "the last track can be moved", || {
+        ui.bar.position.is_sensitive()
+    });
+    player.next();
+    assert_eq!((player.state(), player.current()), (State::Stopped, Some(0)));
+    assert!(!ui.bar.position.is_sensitive(), "the Fila is over");
     player.stop();
     ui.window.destroy();
     pump(&context, 200);

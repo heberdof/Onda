@@ -46,10 +46,23 @@ fn the_desktop_entry_is_valid_and_says_what_onda_opens() {
         "video/webm",
         "video/quicktime",
         "video/x-msvideo",
+        "application/x-cue",
     ] {
         assert!(kinds.contains(&kind), "{kind} is opened by Onda");
     }
     assert!(key("Categories").contains("AudioVideo"));
     // the name the bus uses for the entry is this file's name
     assert!(ENTRY.ends_with("org.koema.Onda.desktop"));
+}
+
+/// The bus says it opens the same kinds the desktop entry says: one list, written twice, kept equal.
+#[test]
+fn the_kinds_the_bus_names_are_the_kinds_of_the_desktop_entry() {
+    let entry = key("MimeType");
+    let entry: Vec<&str> = entry.split(';').filter(|k| !k.is_empty()).collect();
+    let bus: Vec<&str> = koema_onda::mpris::SUPPORTED_MIME_TYPES.to_vec();
+    assert_eq!(
+        bus, entry,
+        "SupportedMimeTypes and MimeType are the same list, in the same order"
+    );
 }

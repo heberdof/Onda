@@ -3,12 +3,18 @@
 //! one of a few kinds, told apart by what went wrong, not by the words of the sentence (which GStreamer
 //! translates into the language of the session).
 
-use std::{io::Read, path::Path, time::Duration};
+use std::{
+    io::Read,
+    path::Path,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Duration,
+};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
 
 use crate::{
+    elsewhere,
     i18n::{fill, gettext},
     track::Track,
 };
@@ -21,10 +27,14 @@ pub enum Failure {
     /// A sound or video file whose format this computer has no decoder for; the name of the format
     /// when GStreamer says it.
     Unsupported(Option<String>),
+    /// What it names is on the internet, and Onda plays what is here.
+    Elsewhere,
     /// The file cannot be read: it is gone, or the person may not open it.
     Unreadable,
     /// The file opens but its content is wrong or cut short.
     Damaged,
+    /// A song of a cue sheet that starts where the sound file has already ended.
+    PastEnd,
     /// Nothing more is known.
     Other,
 }
@@ -38,8 +48,12 @@ impl Failure {
                 fill(gettext("este computador não sabe tocar o formato {}"), &[format])
             }
             Failure::Unsupported(None) => gettext("este computador não sabe tocar o formato deste arquivo"),
+            Failure::Elsewhere => gettext(
+                "este arquivo aponta para um endereço da internet, e o Onda só toca o que está neste computador",
+            ),
             Failure::Unreadable => gettext("não foi possível ler o arquivo"),
             Failure::Damaged => gettext("o arquivo está danificado ou incompleto"),
+            Failure::PastEnd => gettext("a folha põe esta música depois do fim do arquivo de som"),
             Failure::Other => gettext("não foi possível abrir o arquivo"),
         }
     }
@@ -74,7 +88,7 @@ pub fn diagnose(path: &Path) -> Failure {
     if std::fs::metadata(path).is_ok_and(|meta| meta.len() == 0) {
         return Failure::Damaged;
     }
-    ask_gstreamer(path).unwrap_or(Failure::Other)
+    ask(path)
 }
 
 /// What went wrong with a file that opened and then failed while it played. Only what is known is said:
@@ -83,7 +97,7 @@ pub fn diagnose(path: &Path) -> Failure {
 /// because the player gives only a sentence, not the kind.
 pub fn at_playback(path: &Path) -> Failure {
     if readable(path) {
-        ask_gstreamer(path).unwrap_or(Failure::Other)
+        ask(path)
     } else {
         Failure::Unreadable
     }
@@ -98,8 +112,28 @@ pub fn of(track: &Track) -> Option<Failure> {
     Some(track.failure.clone().unwrap_or(Failure::Other))
 }
 
-fn ask_gstreamer(path: &Path) -> Option<Failure> {
-    gst::init().ok()?;
+/// GStreamer's answer, or, for a file it refuses because all it has is an address of the internet, that.
+fn ask(path: &Path) -> Failure {
+    let mut only_points = false;
+    let found = ask_gstreamer(path, &mut only_points).unwrap_or(Failure::Other);
+    if elsewhere::points_to_the_internet(path, only_points) {
+        Failure::Elsewhere
+    } else {
+        found
+    }
+}
+
+/// The kinds of stream that are nothing but the addresses of others.
+const LISTS: [&str; 4] = [
+    "text/uri-list",
+    "application/x-hls",
+    "application/dash+xml",
+    "application/vnd.ms-sstr+xml",
+];
+
+/// `only_points` becomes true when what does not play is a file that only says where another is.
+fn ask_gstreamer(path: &Path, only_points: &mut bool) -> Option<Failure> {
+    onda_exclusivo::init().ok()?;
     let uri = glib::filename_to_uri(path, None).ok()?;
     let drop = |name: &str| gst::ElementFactory::make("fakesink").name(name).build().ok();
     let playbin = gst::ElementFactory::make("playbin")
@@ -109,6 +143,8 @@ fn ask_gstreamer(path: &Path) -> Option<Failure> {
         .build()
         .ok()?;
     playbin.set_property_from_str("flags", "audio+video");
+    onda_exclusivo::hold_early_sound(&playbin);
+    let elsewhere = onda_exclusivo::open_only(&playbin, Arc::new(Mutex::new(uri.to_string())));
     let bus = playbin.bus()?;
     let _ = playbin.set_state(gst::State::Paused);
     let mut missing: Option<String> = None;
@@ -127,7 +163,13 @@ fn ask_gstreamer(path: &Path) -> Option<Failure> {
             gst::MessageView::Element(element) => {
                 // a decoder is missing: the structure says for which format
                 if let Some(structure) = element.structure().filter(|s| s.name() == "missing-plugin") {
-                    missing = Some(format_named(structure));
+                    // the kind of a stream; or the address of another file, which has no source here
+                    let source = structure.get::<&str>("type") == Ok("urisource");
+                    let stream = structure.get::<gst::Caps>("detail").ok();
+                    let stream = stream.as_deref().and_then(|caps| caps.structure(0));
+                    *only_points |=
+                        source || stream.is_some_and(|stream| LISTS.contains(&stream.name().as_str()));
+                    missing = Some(stream.map(format_of_stream).unwrap_or_default());
                 }
             }
             gst::MessageView::Error(error) => {
@@ -141,6 +183,11 @@ fn ask_gstreamer(path: &Path) -> Option<Failure> {
                         let name = factory.name();
                         name.contains("decodebin") || name.contains("typefind")
                     });
+                // it has no sound of its own, only where another file is
+                if elsewhere.load(Ordering::Relaxed) {
+                    *only_points = true;
+                    break Some(Failure::Unsupported(None));
+                }
                 break Some(classify(&error.error(), missing.take(), sorting));
             }
             // it does open: whatever failed before did not stop it
@@ -151,18 +198,9 @@ fn ask_gstreamer(path: &Path) -> Option<Failure> {
     found
 }
 
-/// The name of the format a missing-plugin message is about, from the kind of stream it says it needs
+/// How a person knows the format of a stream, from the kind a missing-plugin message says it needs
 /// ("audio/x-flac" is FLAC). GStreamer's own description of the decoder is not used: it comes in the
 /// language of the session, with the word for "decoder" in it.
-fn format_named(structure: &gst::StructureRef) -> String {
-    let caps = structure.get::<gst::Caps>("detail").ok();
-    caps.as_deref()
-        .and_then(|caps| caps.structure(0))
-        .map(format_of_stream)
-        .unwrap_or_default()
-}
-
-/// How a person knows the format of a stream whose GStreamer description is `stream`.
 fn format_of_stream(stream: &gst::StructureRef) -> String {
     let kind = stream.name().as_str();
     let subtype = kind.split_once('/').map_or(kind, |(_, subtype)| subtype);

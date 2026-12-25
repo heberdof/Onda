@@ -25,7 +25,7 @@ use crate::{
 pub const REST: Duration = Duration::from_secs(3);
 
 /// How far an arrow key moves the position, and the volume.
-pub const SEEK_STEP: u64 = 5_000_000_000;
+pub const SEEK_STEP: i64 = 5_000_000_000;
 pub const VOLUME_STEP: f64 = 0.05;
 
 /// When the controls show and when they go. It knows nothing of the clock: it is told the time, so
@@ -418,13 +418,8 @@ impl VideoPage {
         match action {
             Action::PlayPause => self.player.toggle(),
             Action::Back | Action::Forward => {
-                let now = self.player.position().unwrap_or(0);
-                let to = match action {
-                    Action::Back => now.saturating_sub(SEEK_STEP),
-                    _ => now + SEEK_STEP,
-                };
-                let to = self.player.duration().map_or(to, |end| to.min(end));
-                self.player.seek(to);
+                let back = matches!(action, Action::Back);
+                self.player.skip_by(if back { -SEEK_STEP } else { SEEK_STEP });
             }
             Action::VolumeUp => self.player.set_volume(self.player.volume() + VOLUME_STEP),
             Action::VolumeDown => self.player.set_volume(self.player.volume() - VOLUME_STEP),

@@ -2,7 +2,7 @@
 # Runs inside the image of scripts/appimage/Dockerfile (scripts/appimage.sh starts it): builds Onda from
 # /src and puts Onda-<version>-x86_64.AppImage in /out, with the runtime /runtime.
 #
-# What goes inside: the program, GTK and what it was compiled with (/opt/onda), Ubuntu's GStreamer with the
+# What goes inside: the program with its own SQLite, GTK and what it was compiled with (/opt/onda), Ubuntu's GStreamer with the
 # base, good, ugly, libav, ALSA and GL plugins and two of the bad set, every library these link, the Adwaita icons, the settings schemas and the
 # translations. What stays the computer's own, because its graphics drivers link it too and a copy older
 # than the computer's would break them, or because it carries the computer's own configuration: the C and
@@ -14,7 +14,14 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' /src/Cargo.toml | head -1)
 work=$(mktemp -d)
 cp -a /src/. "$work/src"
 cd "$work/src"
-CARGO_TARGET_DIR="$work/target" cargo build --release --locked -p koema-onda
+CARGO_TARGET_DIR="$work/target" cargo build --release --locked -p koema-onda --features bundled-sqlite
+
+# Ubuntu 24.04 has SQLite 3.45.1, too old for Onda's database: the program brings its own. It says itself
+# which one it runs with (`ldd` also shows one that other libraries bring)
+sqlite=$("$work/target/release/koema-onda" --version | sed -n 's/^SQLite //p')
+echo "SQLite in use: ${sqlite:-the program does not say}"
+[ -n "$sqlite" ] && [ "$(printf '%s\n' 3.45.3 "$sqlite" | sort -V | head -1)" = 3.45.3 ] ||
+  { echo "the program must run with SQLite 3.45.3 or newer" >&2; exit 1; }
 
 app="$work/Onda.AppDir"
 mkdir -p "$app/usr/bin" "$app/usr/lib/gstreamer-1.0" "$app/usr/libexec" "$app/usr/share/glib-2.0/schemas" \
@@ -60,40 +67,15 @@ cp crates/koema-onda/data/org.koema.Onda.svg "$app/.DirIcon"
 install -Dm644 LICENSE -t "$app/usr/share/licenses/koema-onda"
 
 # The licences of everything inside, in usr/share/licenses: what was compiled in the base (/opt/onda), Rust's
-# standard library, every crate built into the program, and the copyright file of each Ubuntu package a
+# standard library, every crate built into the program, SQLite, and the copyright file of each Ubuntu package a
 # file inside comes from. A file inside with no known origin stops the build.
 lic="$app/usr/share/licenses"
 cp -a /opt/onda/share/licenses/. "$lic/"
 mkdir -p "$lic/rust" && cp -a /opt/rust/share/doc/rust/COPYRIGHT-library.html /opt/rust/share/doc/rust/licenses "$lic/rust/"
-python3 - "$lic/koema-onda/crates" <<'PY'
-import glob, os, shutil, subprocess, sys, tomllib
-out = sys.argv[1]
-tree = subprocess.run(["cargo", "tree", "-p", "koema-onda", "-e", "normal", "--prefix", "none", "--locked"],
-                      check=True, capture_output=True, text=True).stdout.splitlines()
-built = {tuple(line.split()[:2]) for line in tree if line.strip() and "(/" not in line}
-home = os.environ.get("CARGO_HOME", os.path.expanduser("~/.cargo"))
-missing = []
-for name, version in sorted(built):
-    folders = glob.glob(os.path.join(home, "registry", "src", "*", name + "-" + version[1:]))
-    if not folders:
-        sys.exit("no source folder for the crate " + name + " " + version)
-    folder = folders[0]
-    with open(os.path.join(folder, "Cargo.toml"), "rb") as f:
-        expression = tomllib.load(f).get("package", {}).get("license", "")
-    texts = [f for pattern in ("LICENSE*", "LICENCE*", "COPYING*", "NOTICE*", "UNLICENSE*", "license*")
-             for f in glob.glob(os.path.join(folder, pattern)) if os.path.isfile(f)]
-    target = os.path.join(out, name + "-" + version[1:])
-    os.makedirs(target, exist_ok=True)
-    with open(os.path.join(target, "LICENSE-EXPRESSION"), "w") as f:
-        f.write(str(expression) + "\n")
-    for text in texts:
-        shutil.copy(text, target)
-    if not texts:
-        missing.append(name + " " + version + " (" + str(expression) + ")")
-print(len(built), "crates; with no licence text of their own (the expression is kept; the texts are in usr/share/licenses/rust/licenses):")
-for line in missing:
-    print("  " + line)
-PY
+python3 scripts/licencas.py "$lic/koema-onda/crates" --features bundled-sqlite
+mkdir -p "$lic/sqlite"
+echo "SQLite $sqlite, built into Onda from the copy in the crate libsqlite3-sys: public domain, https://www.sqlite.org/copyright.html" |
+  tee "$lic/sqlite/LICENSE"
 { cat "$work/origins"; echo /usr/share/icons/Adwaita/index.theme; echo /usr/share/icons/hicolor/index.theme; } | sort -u |
   while read -r file; do
     real=$(readlink -f "$file")
