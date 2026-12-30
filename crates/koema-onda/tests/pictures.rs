@@ -4,6 +4,7 @@
 //! Where the pictures go: the folder named by `ONDA_PICTURES_DIR`, else one inside the test's private folder, which is removed at the end.
 
 mod common;
+mod widgets;
 
 use std::path::{Path, PathBuf};
 
@@ -16,53 +17,7 @@ use koema_onda::{
     track::Track,
     ui::{Page, Ui},
 };
-
-/// A cover drawn by the test: a gradient, a sun and waves, in the colours of `seed`.
-fn draw_cover(path: &Path, seed: usize) {
-    let mut surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 400, 400).unwrap();
-    let cr = gtk::cairo::Context::new(&surface).unwrap();
-    let palettes = [
-        ((0.03, 0.12, 0.25), (0.1, 0.35, 0.65), (0.92, 0.72, 0.5)),
-        ((0.45, 0.3, 0.2), (0.85, 0.6, 0.35), (0.98, 0.9, 0.7)),
-        ((0.15, 0.35, 0.3), (0.3, 0.6, 0.5), (0.95, 0.85, 0.55)),
-    ];
-    let (a, b, sun) = palettes[seed % 3];
-    let gradient = gtk::cairo::LinearGradient::new(0.0, 0.0, 400.0, 400.0);
-    gradient.add_color_stop_rgb(0.0, a.0, a.1, a.2);
-    gradient.add_color_stop_rgb(1.0, b.0, b.1, b.2);
-    cr.set_source(&gradient).unwrap();
-    cr.paint().unwrap();
-    cr.set_source_rgb(sun.0, sun.1, sun.2);
-    cr.arc(200.0, 160.0 + seed as f64 * 6.0, 70.0, 0.0, std::f64::consts::TAU);
-    cr.fill().unwrap();
-    for wave in 0..3 {
-        cr.set_source_rgba(a.0, a.1, a.2, 0.55);
-        let base = 250.0 + wave as f64 * 40.0;
-        cr.move_to(0.0, base);
-        for x in (0..=400).step_by(20) {
-            cr.line_to(
-                x as f64,
-                base + (x as f64 / 30.0 + wave as f64 + seed as f64).sin() * 12.0,
-            );
-        }
-        cr.line_to(400.0, 400.0);
-        cr.line_to(0.0, 400.0);
-        cr.fill().unwrap();
-    }
-    drop(cr);
-    surface.flush();
-    let stride = surface.stride() as usize;
-    let bytes = glib::Bytes::from_owned(surface.data().unwrap().to_vec());
-    gtk::gdk::MemoryTexture::new(
-        400,
-        400,
-        gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
-        &bytes,
-        stride,
-    )
-    .save_to_png(path)
-    .unwrap();
-}
+use widgets::draw_cover;
 
 const SONGS: &[(&str, &str, &str, u64)] = &[
     ("Farol de Papel", "Marina Calado", "Maré Mansa", 245),
@@ -213,7 +168,7 @@ fn the_window_is_drawn_in_its_states() {
         shoot(
             &s.ui.window,
             &s.context,
-            &out.join(format!("onda-e1-01-fila-{name}.png")),
+            &out.join(format!("janela-01-fila-{name}.png")),
         );
         s.ui.window.destroy();
         pump(&s.context, 200);
@@ -236,7 +191,7 @@ fn the_window_is_drawn_in_its_states() {
         shoot(
             &s.ui.window,
             &s.context,
-            &out.join(format!("onda-e1-02-janela-estreita-{name}.png")),
+            &out.join(format!("janela-02-janela-estreita-{name}.png")),
         );
         s.ui.window.destroy();
         pump(&s.context, 200);
@@ -253,7 +208,7 @@ fn the_window_is_drawn_in_its_states() {
         shoot(
             &s.ui.window,
             &s.context,
-            &out.join(format!("onda-e1-03-reproduzindo-agora-{name}.png")),
+            &out.join(format!("janela-03-reproduzindo-agora-{name}.png")),
         );
         s.ui.window.destroy();
         pump(&s.context, 200);
@@ -269,6 +224,7 @@ fn the_window_is_drawn_in_its_states() {
         let clip = work.path().join("clip.mkv");
         std::fs::write(&clip, b"video").unwrap();
         s.ui.open_paths(&[bad, clip], false);
+        wait_opened(&s.ui);
         wait(&s.context, 20, "the file is read", || {
             pump(&s.context, 100);
             s.ui.player.tracks().last().is_some_and(|t| t.problem.is_some())
@@ -279,7 +235,7 @@ fn the_window_is_drawn_in_its_states() {
         shoot(
             &s.ui.window,
             &s.context,
-            &out.join("onda-e1-04-arquivo-que-nao-toca-escuro.png"),
+            &out.join("janela-04-arquivo-que-nao-toca-escuro.png"),
         );
         s.ui.window.destroy();
         pump(&s.context, 200);
@@ -318,7 +274,7 @@ fn the_window_is_drawn_in_its_states() {
         shoot(
             &s.ui.window,
             &s.context,
-            &out.join(format!("onda-e1-0{number}-fila-{file}-escuro.png")),
+            &out.join(format!("janela-0{number}-fila-{file}-escuro.png")),
         );
         s.ui.window.destroy();
         pump(&s.context, 200);
@@ -336,7 +292,7 @@ fn the_window_is_drawn_in_its_states() {
     shoot(
         &ui.window,
         &glib::MainContext::default(),
-        &out.join("onda-e1-08-fila-vazia-com-o-icone.png"),
+        &out.join("janela-08-fila-vazia-com-o-icone.png"),
     );
     ui.window.destroy();
 }

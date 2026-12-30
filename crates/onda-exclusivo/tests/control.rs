@@ -109,10 +109,11 @@ fn a_device_that_goes_away_is_a_value_not_a_fall() {
     fake.max_frames = 1000;
     fake.gone_after = Some(5000);
     let state = fake.state.clone();
-    let events = play(fake, &[path, other]);
-    match events.last() {
-        Some(Event::Ended(EndReason::DeviceLost { index, frame, error })) => {
-            assert_eq!((*index, *frame), (0, 5000));
+    let player = Player::start(Box::new(fake), vec![path, other]);
+    match finish(&player).last() {
+        Some(Event::Ended(EndReason::DeviceLost { error })) => {
+            let at = player.position();
+            assert_eq!((at.index, at.frames), (0, 5000));
             assert_eq!(error.kind, DeviceErrorKind::Gone);
         }
         other => panic!("{other:?}"),
@@ -237,4 +238,33 @@ fn a_new_order_is_taken_between_the_end_of_a_track_and_the_start_of_the_next() {
         &got,
         "the first, then the new second",
     );
+}
+
+/// What follows may be known the moment after the start, before the thread has taken its first track: it was taken, so
+/// it plays. Many times, as nothing holds the thread there.
+#[test]
+fn a_new_order_handed_right_after_the_start_plays() {
+    barrier();
+    let dir = tempfile::tempdir().unwrap();
+    let songs: Vec<Vec<i32>> = (0..3).map(|n| pattern(16, 2, 2000, 80 + n)).collect();
+    let paths: Vec<std::path::PathBuf> = (0..3).map(|n| dir.path().join(format!("{n}.wav"))).collect();
+    for (path, song) in paths.iter().zip(&songs) {
+        write_wav(path, song, 16, 44100, 2);
+    }
+    let whole: Vec<i32> = songs.concat();
+    let mut handed = 0;
+    let lost: Vec<usize> = (0..60)
+        .filter(|_| {
+            let fake = Fake::new(caps(&[Sample::S16], &[44100], &[2]));
+            let state = fake.state.clone();
+            let player = Player::start(Box::new(fake), vec![paths[0].clone()]);
+            let taken = player.follow_with(0, paths[1..].to_vec());
+            wait_for(&player, |e| matches!(e, Event::Ended(_)));
+            let state = state.lock().unwrap();
+            handed += usize::from(taken);
+            taken && (state.received.len() != 1 || from_bytes(&state.received[0], Sample::S16) != whole)
+        })
+        .collect();
+    assert!(handed > 0, "never taken: nothing was looked at");
+    assert!(lost.is_empty(), "taken, and not played, in the rounds {lost:?}");
 }

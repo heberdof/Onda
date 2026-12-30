@@ -8,7 +8,8 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -18,6 +19,7 @@ use gstreamer::prelude::*;
 
 use crate::{
     config,
+    library::KeptFila,
     track::{NOTHING, Queue, Track, nanos_of},
 };
 
@@ -115,7 +117,11 @@ struct Inner {
     shared: Arc<Mutex<Shared>>,
     /// The address given to the pipeline last, the only one it may open.
     asked: Arc<Mutex<String>>,
+    opening: onda_exclusivo::Opening,
     state: Cell<State>,
+    commands: Cell<Commands>,
+    /// How many times tracks came to the Fila or left it.
+    changes: Cell<u64>,
     listeners: RefCell<Vec<Box<dyn Fn(&Event)>>>,
     watch: RefCell<Option<gst::bus::BusWatchGuard>>,
     exclusive: exclusive::Exclusive,
@@ -131,6 +137,22 @@ impl Drop for Inner {
         self.shut_exclusive();
         let _ = self.playbin.set_state(gst::State::Null);
     }
+}
+
+/// How many times the person chose what plays and emptied the Fila: what was asked for before one of them does not
+/// undo it when it comes late (see `Opener::open`).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Commands {
+    pub chosen: u64,
+    pub cleared: u64,
+}
+
+/// The Fila there was before another took its place.
+pub struct Before {
+    pub tracks: Vec<Track>,
+    current: Option<usize>,
+    position: u64,
+    state: State,
 }
 
 #[derive(Clone)]
@@ -331,7 +353,7 @@ impl Player {
         let shared = Arc::new(Mutex::new(Shared::default()));
         // the joint with no gap: the next track's address is given while the last seconds of this one play
         let asked = Arc::new(Mutex::new(String::new()));
-        onda_exclusivo::open_only(&playbin, asked.clone());
+        let opening = onda_exclusivo::open_only(&playbin, asked.clone());
         let for_joint = shared.clone();
         let asked_next = asked.clone();
         playbin.connect("about-to-finish", false, move |args| {
@@ -385,7 +407,10 @@ impl Player {
             idle_video_sink,
             shared,
             asked,
+            opening,
             state: Cell::new(State::Stopped),
+            commands: Cell::default(),
+            changes: Cell::default(),
             listeners: RefCell::default(),
             watch: RefCell::default(),
             exclusive,
@@ -449,6 +474,14 @@ impl Player {
         self.0.state.get()
     }
 
+    /// Whether what plays has where to go: the device is open, or the sound goes through the shared mode. It is not
+    /// so while the device of the exclusive mode is asked for, with the state already [`State::Playing`].
+    pub fn has_its_output(&self) -> bool {
+        self.state() == State::Playing
+            && (self.signal() != crate::signal::Signal::Off
+                || self.0.playbin.current_state() != gst::State::Null)
+    }
+
     /// A copy of the Fila as it is now.
     pub fn tracks(&self) -> Vec<Track> {
         self.lock().queue.tracks.clone()
@@ -479,6 +512,23 @@ impl Player {
             .is_some()
     }
 
+    /// Whether the Fila goes on without the tracks the device does not take.
+    fn skips_refused(&self) -> bool {
+        self.exclusive_wanted() && self.refusal_answer() == Some(OnRefusal::Skip)
+    }
+
+    /// The current track and the one that plays after it: past the refused ones, when the answer is to skip them.
+    pub(crate) fn current_and_following(&self) -> Vec<Track> {
+        let skips = self.skips_refused();
+        let queue = &self.lock().queue;
+        let after = queue.current.and_then(|at| match skips {
+            true => queue.following_that(at, Track::is_taken),
+            false => queue.following(at),
+        });
+        let both = queue.current.into_iter().chain(after);
+        both.map(|at| queue.tracks[at].clone()).collect()
+    }
+
     pub fn can_go_previous(&self) -> bool {
         !self.is_empty()
     }
@@ -486,17 +536,23 @@ impl Player {
     /// Adds tracks to the end, and says where the first went.
     pub fn append(&self, tracks: Vec<Track>) -> Option<usize> {
         let mut first = None;
+        let on_device = self.taken_by_the_device();
         {
             let mut shared = self.lock();
+            // the one that sounds, or the one after it when that was handed on already
+            let handed = shared.pending.back().or(shared.joined.back()).copied();
+            let chosen = on_device.or(handed).or(shared.queue.current);
             for track in tracks {
-                let at = shared.queue.push(track);
+                let at = shared.queue.push_after(track, chosen);
                 first.get_or_insert(at);
             }
             if shared.queue.current.is_none() {
                 shared.queue.current = shared.queue.first_in_order();
             }
         }
+        self.0.changes.set(self.0.changes.get() + 1);
         self.mark_refused();
+        self.follow_what_is_known();
         self.emit(Event::Queue);
         first
     }
@@ -546,6 +602,7 @@ impl Player {
         if !changed.is_empty() {
             // read now: compared with what the device took, if it took anything yet
             self.mark_refused();
+            self.follow_what_is_known();
             self.emit(Event::Queue);
         }
         if changed.contains(&true) {
@@ -567,7 +624,9 @@ impl Player {
                 !answered
                     && wrong
                     && shared.queue.current == Some(at)
-                    && self.0.state.get() != State::Stopped,
+                    && self.0.state.get() != State::Stopped
+                    // one that waits to go on has nothing built yet: starting it again would sound
+                    && !self.is_held(),
                 answered.then_some(at),
             )
         };
@@ -589,9 +648,28 @@ impl Player {
         Some(current_changed)
     }
 
+    pub fn commands(&self) -> Commands {
+        self.0.commands.get()
+    }
+
+    /// The person chose what plays, or that nothing does (with nothing in the Fila there is nothing to choose).
+    fn count_choice(&self) {
+        if !self.is_empty() {
+            let commands = self.commands();
+            self.0.commands.set(Commands {
+                chosen: commands.chosen + 1,
+                ..commands
+            });
+        }
+    }
+
     pub fn clear(&self) {
-        self.stop();
-        self.forget_answer();
+        let commands = self.commands();
+        self.0.commands.set(Commands {
+            cleared: commands.cleared + 1,
+            ..commands
+        });
+        self.empty_out();
         {
             let mut shared = self.lock();
             shared.queue.reset();
@@ -602,6 +680,196 @@ impl Player {
         }
         self.emit(Event::Queue);
         self.emit(Event::Current(None));
+    }
+
+    /// Puts `tracks` in the place of the Fila and starts the one at `index`. Gives what there was, for `restore`.
+    pub fn replace(&self, tracks: Vec<Track>, index: usize) -> Before {
+        let position = self.position().unwrap_or(0);
+        let state = self.state();
+        self.empty_out();
+        let (was, current) = {
+            let mut shared = self.lock();
+            let queue = &mut shared.queue;
+            let was = std::mem::take(&mut queue.tracks);
+            let current = queue.current.take();
+            let shuffled = queue.shuffled();
+            queue.reset();
+            queue.set_shuffle(false);
+            for track in tracks {
+                queue.push(track);
+            }
+            queue.current = (index < queue.tracks.len()).then_some(index);
+            queue.set_shuffle(shuffled);
+            (was, current)
+        };
+        self.told_anew();
+        self.play_index(index);
+        Before {
+            tracks: was,
+            current,
+            position,
+            state,
+        }
+    }
+
+    /// Puts back the Fila there was before `replace`: its track where it was, playing if it played.
+    pub fn restore(&self, before: Before) {
+        self.empty_out();
+        {
+            let mut shared = self.lock();
+            let queue = &mut shared.queue;
+            let shuffled = queue.shuffled();
+            queue.reset();
+            queue.tracks = before.tracks;
+            queue.current = before.current;
+            // the order it was drawn in is not kept: what comes next with the shuffle on is drawn again
+            queue.set_shuffle(shuffled);
+        }
+        self.told_anew();
+        match (before.current, before.state) {
+            (Some(at), State::Playing) => self.play_index_from(at, Some(before.position)),
+            (Some(_), State::Paused) => {
+                self.hold_at(before.position);
+                self.set_state(State::Paused);
+            }
+            _ => {}
+        }
+    }
+
+    /// The Fila as it is to be kept.
+    pub fn to_keep(&self) -> KeptFila {
+        let position = self.place_to_keep().unwrap_or(0);
+        let queue = &self.lock().queue;
+        KeptFila {
+            tracks: queue.tracks.clone(),
+            order: queue.drawn_order().to_vec(),
+            current: queue.current,
+            position,
+        }
+    }
+
+    /// Where in the current track a later session goes on; none while it starts and that is not known.
+    pub fn place_to_keep(&self) -> Option<u64> {
+        // a video starts again from its beginning
+        if self.current_track().is_none_or(|track| track.video) {
+            return Some(0);
+        }
+        match self.position() {
+            None if self.state() == State::Playing => None,
+            None => Some(
+                self.current()
+                    .and_then(|at| self.place_at_the_question(at))
+                    .unwrap_or(0),
+            ),
+            position => position,
+        }
+    }
+
+    /// Puts in the Fila, which is empty, the one kept by an earlier session: paused where it was. Nothing is opened, and
+    /// nothing sounds until the person asks.
+    pub fn bring_back(&self, kept: KeptFila) {
+        let current = {
+            let queue = &mut self.lock().queue;
+            let shuffled = queue.shuffled();
+            queue.set_shuffle(false);
+            for track in kept.tracks {
+                queue.push(track);
+            }
+            let last = queue.tracks.len().checked_sub(1);
+            queue.current = last.map(|last| kept.current.filter(|&at| at <= last).unwrap_or(0));
+            queue.set_shuffle(shuffled);
+            queue.set_order(kept.order);
+            queue.current
+        };
+        self.0.changes.set(self.0.changes.get() + 1);
+        self.told_anew();
+        if current.is_some() {
+            self.hold_at(kept.position);
+            self.set_state(State::Paused);
+        }
+    }
+
+    /// Marks the tracks of `missing`, by their numbers, whose files are not there, with what the system said of each.
+    pub fn mark_missing(&self, missing: &HashMap<u64, String>) {
+        let mut current = false;
+        {
+            let queue = &mut self.lock().queue;
+            for (at, track) in queue.tracks.iter_mut().enumerate() {
+                let Some(why) = missing.get(&track.id).filter(|_| !track.read) else {
+                    continue;
+                };
+                track.lose(why);
+                current |= queue.current == Some(at);
+            }
+        }
+        self.emit(Event::Queue);
+        if current {
+            self.emit(Event::Current(self.current()));
+        }
+    }
+
+    /// The tracks that do not play, by their numbers, and their files; and which of them are said to be gone.
+    pub fn marked(&self) -> (Vec<(u64, PathBuf)>, HashSet<u64>) {
+        let queue = &self.lock().queue;
+        let marked = queue.tracks.iter().filter(|track| track.problem.is_some());
+        let gone = marked
+            .clone()
+            .filter(|track| track.failure == Some(crate::failure::Failure::Missing));
+        let gone = gone.map(|track| track.id).collect();
+        (marked.map(|track| (track.id, track.path.clone())).collect(), gone)
+    }
+
+    /// The files of the tracks `back` are there again: their marks go. Gives the ones of which nothing is known yet.
+    pub fn take_marks_away(&self, back: &HashSet<u64>) -> Vec<Track> {
+        let mut current = false;
+        let mut unknown = Vec::new();
+        {
+            let queue = &mut self.lock().queue;
+            for (at, track) in queue.tracks.iter_mut().enumerate() {
+                if track.problem.is_none() || !back.contains(&track.id) {
+                    continue;
+                }
+                track.problem = None;
+                track.failure = None;
+                // one whose length is known was read before: it is read again when it plays or is on the screen
+                track.read = false;
+                track.of_library = track.duration.is_some();
+                if !track.of_library {
+                    unknown.push(track.clone());
+                }
+                current |= queue.current == Some(at);
+            }
+        }
+        self.emit(Event::Queue);
+        if current {
+            self.emit(Event::Current(self.current()));
+        }
+        unknown
+    }
+
+    /// What played stops, and what was asked and answered of it is of a Fila that goes.
+    fn empty_out(&self) {
+        self.stop();
+        self.forget_answer();
+        self.0.changes.set(self.0.changes.get() + 1);
+    }
+
+    /// The Fila is another one.
+    fn told_anew(&self) {
+        self.mark_refused();
+        self.emit(Event::Queue);
+        self.emit(Event::Current(self.current()));
+    }
+
+    /// How many times tracks came to the Fila or left it. Not told of: what is known of a track changing.
+    pub fn changes(&self) -> u64 {
+        self.0.changes.get()
+    }
+
+    /// The person asks for track `index`.
+    pub fn choose(&self, index: usize) {
+        self.count_choice();
+        self.play_index(index);
     }
 
     /// Starts track `index` from its beginning.
@@ -688,7 +956,7 @@ impl Player {
         } else {
             gst::State::Playing
         };
-        match self.0.playbin.set_state(target) {
+        match self.0.opening.open(&self.0.playbin, target) {
             Ok(_) => self.set_state(State::Playing),
             Err(_) => {
                 // the reason arrives on the bus, and the Fila goes on from there
@@ -699,8 +967,22 @@ impl Player {
 
     /// Plays, or goes on after a pause; from the current track, or the first.
     pub fn play(&self) {
+        self.count_choice();
         match self.0.state.get() {
             State::Playing => {}
+            // it waits to go on and its file is gone: the next one that plays starts, or the first
+            State::Paused
+                if self.is_held() && self.current_track().is_some_and(|track| track.problem.is_some()) =>
+            {
+                let next = {
+                    let queue = &self.lock().queue;
+                    let after = queue.current.and_then(|at| queue.following(at));
+                    after.or_else(|| queue.first_in_order())
+                };
+                if let Some(at) = next {
+                    self.play_index(at);
+                }
+            }
             State::Paused if self.on_device_mode() => {
                 self.exclusive_resume();
             }
@@ -728,13 +1010,14 @@ impl Player {
                         .or_else(|| shared.queue.first_in_order())
                 };
                 if let Some(at) = start {
-                    self.play_index(at);
+                    self.play_index_from(at, self.place_at_the_question(at));
                 }
             }
         }
     }
 
     pub fn pause(&self) {
+        self.count_choice();
         if self.on_device_mode() {
             // what the device said and was not read yet comes first: it may be gone, or the song over
             self.exclusive_events();
@@ -753,6 +1036,8 @@ impl Player {
                 let _ = self.0.playbin.set_state(gst::State::Paused);
             }
             self.set_state(State::Paused);
+        } else {
+            self.pause_at_the_question();
         }
     }
 
@@ -764,6 +1049,7 @@ impl Player {
     }
 
     pub fn stop(&self) {
+        self.count_choice();
         self.set_diverted(false);
         self.stop_asking();
         self.forget_held_position();
@@ -781,6 +1067,7 @@ impl Player {
     }
 
     pub fn next(&self) {
+        self.count_choice();
         let next = {
             let shared = self.lock();
             let from = shared.pending.back().copied().or(shared.queue.current);
@@ -793,10 +1080,16 @@ impl Player {
     }
 
     pub fn previous(&self) {
+        self.count_choice();
+        // one that is skipped has no turn on the way back either: it would only bring the Fila here again
+        let skips = self.skips_refused();
         let (previous, current) = {
-            let shared = self.lock();
-            let current = shared.queue.current;
-            (current.and_then(|at| shared.queue.before(at)), current)
+            let queue = &self.lock().queue;
+            let previous = queue.current.and_then(|at| match skips {
+                true => queue.before_that(at, Track::is_taken),
+                false => queue.before(at),
+            });
+            (previous, queue.current)
         };
         let late = self.position().is_some_and(|at| at > RESTART_AFTER_NS);
         match (previous, current) {
@@ -944,7 +1237,9 @@ impl Player {
             if shared.queue.shuffled() == on {
                 return;
             }
-            shared.queue.set_shuffle(on);
+            // what the pipeline has already plays next, whatever is drawn
+            let chosen: Vec<usize> = shared.joined.iter().chain(&shared.pending).copied().collect();
+            shared.queue.set_shuffle_after(on, &chosen);
         }
         self.playback_changed();
     }
@@ -1137,6 +1432,7 @@ impl Player {
 
     fn end_of_queue(&self) {
         self.set_diverted(false);
+        self.stop_asking();
         self.stop_waiting_for_reading();
         self.give_back();
         let _ = self.0.playbin.set_state(gst::State::Null);

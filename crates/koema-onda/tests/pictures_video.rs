@@ -81,6 +81,7 @@ fn playing(app: &gtk::Application, look: &Look, size: (i32, i32), files: &[PathB
     ui.window.present();
     pump(&context, 500);
     ui.open_paths(files, play);
+    wait_opened(&ui);
     wait(&context, 30, "the files are read", || {
         pump(&context, 50);
         player
@@ -188,7 +189,7 @@ fn the_video_window_is_drawn_in_its_states() {
             &s.ui.window,
             &s.context,
             &out.join(format!(
-                "onda-e1v-0{}-video-em-janela-com-controles-{name}.png",
+                "video-0{}-video-em-janela-com-controles-{name}.png",
                 if dark { 1 } else { 3 }
             )),
         );
@@ -197,7 +198,7 @@ fn the_video_window_is_drawn_in_its_states() {
             shoot(
                 &s.ui.window,
                 &s.context,
-                &out.join("onda-e1v-02-video-em-janela-sem-controles-escuro.png"),
+                &out.join("video-02-video-em-janela-sem-controles-escuro.png"),
             );
         }
         end(s);
@@ -215,13 +216,13 @@ fn the_video_window_is_drawn_in_its_states() {
         shoot(
             &s.ui.window,
             &s.context,
-            &out.join("onda-e1v-04-video-tela-cheia-com-controles.png"),
+            &out.join("video-04-video-tela-cheia-com-controles.png"),
         );
         hide_the_controls(&s.ui);
         shoot(
             &s.ui.window,
             &s.context,
-            &out.join("onda-e1v-05-video-tela-cheia-sem-controles.png"),
+            &out.join("video-05-video-tela-cheia-sem-controles.png"),
         );
         end(s);
     }
@@ -232,7 +233,7 @@ fn the_video_window_is_drawn_in_its_states() {
         shoot(
             &s.ui.window,
             &s.context,
-            &out.join("onda-e1v-06-fila-com-musica-e-video-escuro.png"),
+            &out.join("video-06-fila-com-musica-e-video-escuro.png"),
         );
         end(s);
     }
@@ -266,7 +267,7 @@ fn the_video_window_is_drawn_in_its_states() {
         shoot(
             &s.ui.window,
             &s.context,
-            &out.join(format!("onda-e1v-0{number}-fila-com-video-{file}-escuro.png")),
+            &out.join(format!("video-0{number}-fila-com-video-{file}-escuro.png")),
         );
         end(s);
         // and the video page names its controls in the language, for the screen reader

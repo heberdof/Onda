@@ -51,6 +51,11 @@ struct Run {
 /// and a configuration folder of its own whose Onda file names `device` (none: no file at all). The
 /// program clicks its own button and the warning's "Continuar" (the test's own way in).
 fn start(number: u32, tag: &str, file: &Path, dir: &Path, device: Option<&str>) -> Run {
+    run(number, tag, file, dir, device, true)
+}
+
+/// The same, and only with `click` does it click.
+fn run(number: u32, tag: &str, file: &Path, dir: &Path, device: Option<&str>, click: bool) -> Run {
     let config_home = dir.join(format!("{tag}-config"));
     std::fs::create_dir_all(config_home.join("onda")).unwrap();
     if let Some(device) = device {
@@ -74,7 +79,7 @@ fn start(number: u32, tag: &str, file: &Path, dir: &Path, device: Option<&str>) 
         .env("ONDA_AUDIO_SINK", "fdsink")
         .env("GSETTINGS_BACKEND", "memory")
         .env("XDG_CONFIG_HOME", &config_home)
-        .env("ONDA_TEST_CLICK_EXCLUSIVE", "1")
+        .envs(click.then_some(("ONDA_TEST_CLICK_EXCLUSIVE", "1")))
         .arg(file)
         .stdout(std::fs::File::create(&shared).unwrap())
         .stderr(Stdio::null());
@@ -251,4 +256,59 @@ fn with_no_device_named_the_program_plays_in_the_shared_mode_and_opens_no_device
     std::thread::sleep(Duration::from_millis(500));
     assert!(!never.exists(), "no device was opened: nobody named one");
     drop(run);
+}
+
+/// The shared mode is the one of every day; the exclusive one is asked for each time, whatever it was left in.
+#[test]
+fn left_in_the_exclusive_mode_the_program_opens_again_in_the_shared_one_with_all_else_as_it_was() {
+    use glib::variant::ToVariant;
+    use koema_onda::mpris::{BUS_NAME, PATH, PLAYER, PROPERTIES};
+    setup();
+    let dir = temp();
+    let (file, samples) = tone(dir.path(), "tom.wav");
+    let out = path_in(&dir, "left.raw");
+    add_file_device("onda_left", &out);
+    let ask = |run: &Run, name: &str, set: Option<glib::Variant>| {
+        let (method, args) = match set {
+            Some(value) => ("Set", (PLAYER, name, value).to_variant()),
+            None => ("Get", (PLAYER, name).to_variant()),
+        };
+        let answer = run.bus.connect().call_sync(
+            Some(BUS_NAME),
+            PATH,
+            PROPERTIES,
+            method,
+            Some(&args),
+            None,
+            gtk4::gio::DBusCallFlags::NONE,
+            5000,
+            gtk4::gio::Cancellable::NONE,
+        );
+        answer
+            .unwrap()
+            .try_child_value(0)
+            .and_then(|value| value.as_variant())
+    };
+
+    let left = run(67, "left", &file, dir.path(), Some("onda_left"), true);
+    wait_for_size(&out, 100_000, "the device to get the sound");
+    ask(&left, "LoopStatus", Some("Playlist".to_variant()));
+    ask(&left, "Shuffle", Some(true.to_variant()));
+    drop(left);
+    let config = dir.path().join("left-config/onda/config.toml");
+    let kept = std::fs::read_to_string(&config).unwrap();
+    assert!(kept.contains("onda_left"), "the device is kept: {kept}");
+    std::fs::remove_file(&out).unwrap();
+
+    let again = run(68, "left", &file, dir.path(), None, false);
+    wait_for_size(
+        &again.shared,
+        samples.len() * 4,
+        "the shared sink to get the sound",
+    );
+    assert!(!out.exists(), "the device was not opened");
+    let is = |name, value: glib::Variant| assert_eq!(ask(&again, name, None), Some(value), "{name}");
+    is("LoopStatus", "Playlist".to_variant());
+    is("Shuffle", true.to_variant());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), kept);
 }

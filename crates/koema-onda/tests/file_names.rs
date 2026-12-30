@@ -54,11 +54,15 @@ fn a_song_plays_by_every_name_its_file_has() {
             names.push(given.unwrap().0);
             let typed = gio::File::for_commandline_arg_and_cwd("pasta/../som.wav", dir.path());
             names.push(typed.path().unwrap());
+            // a list in a folder, which names a song of the one above
+            let list = path_in(&dir, "pasta/lista.m3u");
+            std::fs::write(&list, "../som.wav\n").unwrap();
+            names.push(list);
             for name in names {
                 let (sink, sound) = sink();
                 let player = Player::new(sink).unwrap();
                 let opener = Opener::new(&player, &path_in(&dir, "cache"), |_| {});
-                opener.open(std::slice::from_ref(&name));
+                open(&opener, std::slice::from_ref(&name));
                 player.play();
                 wait(&context, 60, "the file is read and played", || {
                     player.tracks()[0].failure.is_some()
@@ -107,7 +111,7 @@ fn what_is_no_file_does_not_enter_the_fila_nor_stop_the_window() {
                 let (sink, sound) = sink();
                 let player = Player::new(sink).unwrap();
                 let opener = Opener::new(&player, &path_in(&dir, "cache"), |_| {});
-                let said = opener.open(&paths).said;
+                let said = open(&opener, &paths).said;
                 let names: Vec<_> = player.tracks().iter().map(|track| track.path.clone()).collect();
                 let songs: Vec<_> = songs.iter().map(|song| folder.join(song)).collect();
                 assert_eq!(names, songs, "{paths:?}");

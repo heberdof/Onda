@@ -63,7 +63,7 @@ fn open(files: &[(&str, &str)]) -> Opened {
                     path
                 })
                 .collect();
-            opener.open(&paths);
+            common::open(&opener, &paths);
             player.play();
             let start = std::time::Instant::now();
             // long enough for a request, and then until each file is marked
@@ -209,11 +209,34 @@ fn nothing_that_is_opened_makes_a_request() {
             song.0
         );
         assert_eq!(opened.frames, 0, "{}", song.0);
-        // (GStreamer itself sees that a film goes round in a circle, and says another thing of it)
-        if song.1.starts_with("FILM") && song.0 != "ele-mesmo.mov" {
+        if song.1.starts_with("FILM") {
             assert_eq!(track.failure, Some(Failure::Unsupported(None)), "{}", song.0);
         }
     }
     // what was loaded to read and play them brought none of it back
     nothing_reaches_out();
+}
+
+/// Only a film with nothing of its own is refused for pointing elsewhere.
+#[test]
+fn a_film_that_points_at_another_and_has_its_own_sound_opens() {
+    setup();
+    let dir = temp();
+    let path = path_in(&dir, "ambos.m4a");
+    let alac = FORMATS.iter().find(|format| format.extension == "m4a").unwrap();
+    make_tone(&path, *alac, 2.0, 440, "");
+    // where it points goes to the end of its index, which is at the end of the file
+    let mut film_with_sound = std::fs::read(&path).unwrap();
+    let points = &film("http://127.0.0.1:9/som.wav")[8..];
+    let index = film_with_sound
+        .windows(4)
+        .rposition(|four| four == b"moov")
+        .unwrap()
+        - 4;
+    let size = (film_with_sound.len() - index + points.len()) as u32;
+    film_with_sound[index..index + 4].copy_from_slice(&size.to_be_bytes());
+    film_with_sound.extend_from_slice(points);
+    std::fs::write(&path, film_with_sound).unwrap();
+    let read = koema_onda::probe::probe(&path).unwrap();
+    assert!(read.duration.is_some_and(|length| length >= 2_000_000_000));
 }

@@ -68,7 +68,8 @@ pub fn chosen(result: Result<gio::ListModel, glib::Error>) -> Chosen {
     }
 }
 
-fn is_dismissed(error: &glib::Error) -> bool {
+/// Whether the person closed the chooser without choosing.
+pub fn is_dismissed(error: &glib::Error) -> bool {
     error.matches(gtk4::DialogError::Dismissed) || error.matches(gio::IOErrorEnum::Cancelled)
 }
 

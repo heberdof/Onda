@@ -110,7 +110,7 @@ fn each_kind_of_failure_is_told_in_plain_words_in_three_languages() {
 
     // the file cannot be read: it is gone, it is a folder, or the person may not open it
     let gone = path_in(&dir, "apagada.flac");
-    assert_eq!(failure::diagnose(&gone), Failure::Unreadable);
+    assert_eq!(failure::diagnose(&gone), Failure::Missing);
     assert_eq!(
         failure::diagnose(dir.path()),
         Failure::Unreadable,
@@ -150,7 +150,7 @@ fn each_kind_of_failure_is_told_in_plain_words_in_three_languages() {
     std::fs::remove_file(&cut).unwrap();
     assert_eq!(
         failure::at_playback(&cut),
-        Failure::Unreadable,
+        Failure::Missing,
         "it went away while it played"
     );
 

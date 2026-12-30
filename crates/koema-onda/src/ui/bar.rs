@@ -211,6 +211,7 @@ impl Bar {
         let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.02);
         // a scale's wheel moves by the page increment (ten steps by default: half the range per notch)
         volume.set_increments(0.02, 0.02);
+        super::fine_scroll::follow(&volume);
         volume.set_draw_value(false);
         volume.set_size_request(72, -1);
         volume.set_value(player.volume());
@@ -541,8 +542,8 @@ impl Bar {
             Some(track) => {
                 self.title.set_text(&track.title);
                 self.artist.set_text(&track.artist);
-                match &track.cover {
-                    Some(path) => self.cover.set_from_file(Some(path)),
+                match track.cover.as_deref().and_then(super::large_cover) {
+                    Some(cover) => self.cover.set_paintable(Some(&cover)),
                     None => self.cover.set_icon_name(Some(NO_COVER)),
                 }
             }

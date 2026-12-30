@@ -4,12 +4,18 @@
 //! and the choice of the output mode is in the settings, off, and says what it needs.
 
 mod agora;
+mod albuns;
 mod aurora;
 mod bar;
+mod biblioteca;
 mod dither;
 mod fila;
+pub mod fine_scroll;
+mod lyrics;
 mod mini;
+mod pastas;
 pub mod refused;
+pub mod second_click;
 mod settings;
 mod singing;
 mod spotlight;
@@ -20,12 +26,29 @@ mod wave;
 
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
 use gtk::prelude::*;
 use gtk4 as gtk;
+
+/// The cover at `path`, whole. What plays shows it in several places, and each is told to show it again at every
+/// change of the Fila: while one of them has it, it is not opened again. A cover's path changes with what is in it.
+fn large_cover(path: &Path) -> Option<gtk::gdk::Texture> {
+    type Shown = Option<(PathBuf, glib::WeakRef<gtk::gdk::Texture>)>;
+    thread_local!(static SHOWN: RefCell<Shown> = const { RefCell::new(None) });
+    SHOWN.with_borrow_mut(|shown| {
+        if let Some((_, cover)) = shown.as_ref().filter(|(seen, _)| seen == path)
+            && let Some(cover) = cover.upgrade()
+        {
+            return Some(cover);
+        }
+        let cover = gtk::gdk::Texture::from_filename(path).ok()?;
+        *shown = Some((path.to_owned(), cover.downgrade()));
+        Some(cover)
+    })
+}
 
 pub use bar::{APP_ICON, Bar, Kind};
 /// A layout of window buttons ("icon:minimize,maximize,close") without the program's icon.
@@ -55,9 +78,13 @@ fn the_icon_leaves_the_layout_and_the_buttons_stay_where_they_are() {
 
 /// The Biá, the sabiá of KoemaOS, waving: the picture of an empty Fila.
 pub const BIA_ICON: &str = "org.koema.Onda.Bia";
-pub use fila::FilaPage;
+use biblioteca::Wish;
+pub use biblioteca::{Biblioteca, NotAdded};
+pub use fila::{FilaPage, came_unplayed};
 pub use mini::{MINI_APP_ID, Mini, set_wayland_app_id};
+pub use pastas::FoldersSection;
 pub use refused::Asking;
+pub use second_click::SecondClick;
 pub use settings::SettingsPage;
 pub use transport::Transport;
 pub use video::VideoPage;
@@ -67,10 +94,40 @@ use crate::{
     cover, failure,
     i18n::{fill, gettext},
     intake::{self, Intake},
+    keeper::Keeper,
     look::{self, Look},
-    opener::Opener,
-    player::{Event, OnRefusal, Player, State},
+    opener::{Opener, SLOW},
+    player::{Before, Event, Notice, OnRefusal, Player, State},
 };
+
+/// Gives a screen reader the action that GTK does not tell it of for this kind of widget: the same as a press of Enter.
+fn let_a_reader_press(widget: &impl IsA<gtk::Widget>) {
+    let press = gio::SimpleAction::new(&press_name(), None);
+    let pressed = widget.upcast_ref::<gtk::Widget>().downgrade();
+    press.connect_activate(move |_, _| {
+        if let Some(widget) = pressed.upgrade().filter(|widget| widget.is_sensitive()) {
+            widget.activate();
+        }
+    });
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action(&press);
+    widget.insert_action_group("onda", Some(&actions));
+}
+
+/// The songs in a list are played, not selected: the toolkit says of each row that it is not, and that it could be. The
+/// row is the toolkit's and has no owner before it is on the screen: to ask for it any earlier would be its end.
+fn not_to_be_selected(line: &impl IsA<gtk::Widget>) {
+    line.as_ref().connect_map(|line| {
+        if let Some(row) = line.parent() {
+            row.reset_state(gtk::AccessibleState::Selected);
+        }
+    });
+}
+
+/// The word that GTK has for it on its buttons, in the person's language: a screen reader may say it.
+pub fn press_name() -> String {
+    glib::dpgettext2(Some("gtk40"), "accessibility", "Click").into()
+}
 
 /// Makes the program's own icons known to GTK, so that they show even when Onda is not installed: the
 /// three drawings travel inside the program and are put in a folder of Onda's own cache, which becomes
@@ -106,6 +163,11 @@ pub fn install_icons() {
             "org.koema.Onda.MiniPlayer-symbolic.svg",
             include_str!("../../data/org.koema.Onda.MiniPlayer-symbolic.svg"),
         );
+        write(
+            "symbolic",
+            "org.koema.Onda.Biblioteca-symbolic.svg",
+            include_str!("../../data/org.koema.Onda.Biblioteca-symbolic.svg"),
+        );
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::IconTheme::for_display(&display).add_search_path(&root);
         }
@@ -132,6 +194,62 @@ pub const APP_ID: &str = "org.koema.Onda";
 
 /// Below this width (times the size of the text) the window folds the side bar by itself.
 const FOLD_BELOW: f64 = 760.0;
+/// The least height of the title bar, as the sheet has it.
+const TITLE_BAR: i32 = 40;
+/// Below this height the bar does not float: what the window needs and all of the room under a bar that floats, which is
+/// 679, 705 and 730 points with the text at its three sizes. The window itself needs 12 less, for that room gives way,
+/// and 15 less with the bar at the edges.
+fn floats_from(text_scale: f64) -> f64 {
+    577.0 + 102.0 * text_scale
+}
+/// Below this width (times the size of the text) the lyrics go under the cover.
+const LYRICS_BELOW: f64 = 900.0;
+
+#[cfg(feature = "test-hooks")]
+pub use {biblioteca::OPENS_WITHIN, fila::PACE};
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// What was announced, also with nobody to tell.
+    pub static ANNOUNCED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Has the screen reader say it: the role of a message does not make GTK tell it. It is the window that says it: a page
+/// that was not shown yet, or that no reader looked at, says nothing. With the small window up, it is that one: nor does
+/// a window that is away.
+fn announce(page: &impl IsA<gtk::Widget>, words: &str) {
+    #[cfg(feature = "test-hooks")]
+    if !words.is_empty() {
+        ANNOUNCED.with_borrow_mut(|all| all.push(words.to_owned()));
+    }
+    let shown = |window: gtk::Window| {
+        if window.is_visible() {
+            return Some(window);
+        }
+        window
+            .application()?
+            .windows()
+            .into_iter()
+            .find(|other| other.is_visible())
+    };
+    if let Some(window) = page.root().and_downcast().and_then(shown)
+        && !words.is_empty()
+        && can_announce(&window)
+    {
+        window.announce(words, gtk::AccessibleAnnouncementPriority::Medium);
+    }
+}
+
+/// Whether GTK has whom to tell. With no accessibility bus it has a stand-in, made for its tests, that does not know how
+/// to announce, and asking it ends the program.
+fn can_announce(window: &gtk::Window) -> bool {
+    use glib::translate::{ToGlibPtr, from_glib_full};
+    let it = window.upcast_ref::<gtk::Accessible>();
+    // SAFETY: the function gives a reference of its own, or nothing (which `at_context` does not expect)
+    let context: Option<gtk::ATContext> =
+        unsafe { from_glib_full(gtk::ffi::gtk_accessible_get_at_context(it.to_glib_none().0)) };
+    context.is_some_and(|context| context.type_().name() != "GtkTestATContext")
+}
 
 /// The folder of KoemaOS's own settings, which Onda only reads.
 fn koema_dir() -> PathBuf {
@@ -148,14 +266,25 @@ pub struct Ui {
     pub window: gtk::ApplicationWindow,
     pub player: Player,
     pub bar: Bar,
+    pub biblioteca: Biblioteca,
     pub fila: FilaPage,
+    /// The Fila there was before the library took its place, for as long as it can come back.
+    before: Rc<RefCell<Option<Before>>>,
+    /// How many times the Fila had changed when that was last looked at.
+    told_of: Rc<Cell<u64>>,
     pub settings: SettingsPage,
+    pub folders: FoldersSection,
     stack: gtk::Stack,
     sidebar: gtk::Box,
     pages: gtk::ListBox,
     /// The foot of the side bar: the settings.
     foot: gtk::ListBox,
+    /// The mark of the program, its name and the fold.
+    brand: gtk::Box,
     folded: Rc<Cell<bool>>,
+    under_the_bar: gtk::Picture,
+    /// The window lacks the height for the bar to float.
+    low: Rc<Cell<bool>>,
     labels: Rc<Vec<gtk::Label>>,
     provider: gtk::CssProvider,
     opener: Rc<Opener>,
@@ -187,6 +316,8 @@ pub struct Ui {
     warning: Rc<RefCell<Option<Warning>>>,
     /// The question about the tracks the device does not take, while it is on the screen.
     asking: Rc<RefCell<Option<Asking>>>,
+    /// The second press of a double click that opens or closes a window.
+    pub second_click: Rc<SecondClick>,
     /// Set only by the tests of the whole program (feature `test-hooks`): the warning is answered
     /// "Continuar" as soon as it shows.
     #[cfg(feature = "test-hooks")]
@@ -195,6 +326,7 @@ pub struct Ui {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
+    Biblioteca,
     Fila,
     Agora,
     Video,
@@ -204,6 +336,7 @@ pub enum Page {
 impl Page {
     fn name(self) -> &'static str {
         match self {
+            Page::Biblioteca => "biblioteca",
             Page::Fila => "fila",
             Page::Agora => "agora",
             Page::Video => "video",
@@ -238,9 +371,13 @@ impl Ui {
         let aurora = aurora::Aurora::new();
 
         let bar = Bar::new(player, Kind::Window);
+        let biblioteca = Biblioteca::new();
         let fila = FilaPage::new(player);
-        let agora = agora::Agora::new(&aurora);
+        let agora = agora::Agora::new(&aurora, player);
         let settings = SettingsPage::new(player);
+        let second_click = Rc::<SecondClick>::default();
+        let folders = FoldersSection::new(&biblioteca, &second_click);
+        settings.append(folders.root());
         let video = VideoPage::new(player).unwrap_or_else(|error| {
             // no picture, but the sound goes on
             eprintln!("{error}");
@@ -250,13 +387,15 @@ impl Ui {
         bar.set_video_frames(video.paintable().as_ref());
         let mini = Mini::new(app, player, &bar.position.adjustment());
         let stack = gtk::Stack::new();
+        stack.add_named(biblioteca.root(), Some(Page::Biblioteca.name()));
         stack.add_named(&fila.root, Some(Page::Fila.name()));
+        stack.set_visible_child_name(Page::Fila.name());
         stack.add_named(&agora.root, Some(Page::Agora.name()));
         stack.add_named(&video.root, Some(Page::Video.name()));
         stack.add_named(&settings.root, Some(Page::Settings.name()));
         stack.set_hexpand(true);
 
-        // the side bar: the Fila and "Reproduzindo agora"; the library's views come with the library
+        // the side bar: the library, the Fila and "Reproduzindo agora"
         let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 8);
         sidebar.add_css_class("sidebar");
         sidebar.add_css_class("camada");
@@ -288,6 +427,7 @@ impl Ui {
         // folded, the layer keeps the mark of the program and loses its name
         let mut labels = vec![name.clone()];
         for (icon, text) in [
+            ("org.koema.Onda.Biblioteca-symbolic", gettext("Biblioteca")),
             ("view-list-symbolic", gettext("Fila")),
             ("audio-x-generic-symbolic", gettext("Reproduzindo agora")),
         ] {
@@ -300,10 +440,12 @@ impl Ui {
             let row = gtk::ListBoxRow::new();
             row.set_child(Some(&line));
             row.update_property(&[gtk::accessible::Property::Label(&text)]);
+            let_a_reader_press(&row);
             pages.append(&row);
         }
         sidebar.append(&pages);
-        if let Some(first) = pages.row_at_index(0) {
+        // it opens on the Fila
+        if let Some(first) = pages.row_at_index(1) {
             first.add_css_class("current");
         }
         // at the foot of the side bar: the settings
@@ -324,6 +466,7 @@ impl Ui {
             let row = gtk::ListBoxRow::new();
             row.set_child(Some(&line));
             row.update_property(&[gtk::accessible::Property::Label(&text)]);
+            let_a_reader_press(&row);
             foot.append(&row);
         }
         sidebar.append(&foot);
@@ -341,6 +484,12 @@ impl Ui {
         content.append(&middle);
         bar.root.add_css_class("barra-flutuante");
         content.append(&bar.root);
+        // the room under the bar that floats gives way: as a margin it would be of the least height of the window, which a
+        // low screen does not have, and a window that was made too high for its screen does not shrink again
+        let under_the_bar = gtk::Picture::for_paintable(&gtk::gdk::Paintable::new_empty(0, 12));
+        under_the_bar.set_can_target(false);
+        under_the_bar.set_accessible_role(gtk::AccessibleRole::Presentation);
+        content.append(&under_the_bar);
         // the layers float over the sky
         let sky = gtk::Overlay::new();
         sky.set_child(Some(&aurora));
@@ -357,23 +506,33 @@ impl Ui {
             );
         }
 
+        cover::close_folder(&cover::cache_dir());
         let said_to = fila.clone();
         let opener = Rc::new(Opener::with_detail(
             player,
             &cover::cache_dir(),
-            move |text, detail| said_to.say_with_detail(&text, &detail),
+            move |id, text, detail| said_to.say_unplayable(id, &text, &detail),
         ));
+        second_click.watch(&window);
+        second_click.watch(&mini.window);
         let ui = Self {
             window,
             player: player.clone(),
             bar,
+            biblioteca,
             fila,
+            before: Rc::default(),
+            told_of: Rc::new(Cell::new(player.changes())),
             settings,
+            folders,
             stack,
             sidebar,
+            brand,
             pages,
             foot,
             folded: Rc::default(),
+            under_the_bar,
+            low: Rc::default(),
             labels: Rc::new(labels),
             provider,
             opener,
@@ -389,6 +548,7 @@ impl Ui {
             fullscreen: Rc::default(),
             warning: Rc::default(),
             asking: Rc::default(),
+            second_click,
             applied: Rc::default(),
             text_scale: Rc::new(Cell::new(1.0)),
             #[cfg(feature = "test-hooks")]
@@ -452,6 +612,10 @@ impl Ui {
         let ui = self.clone();
         self.player.connect(move |event| match event {
             Event::State(state) => {
+                if *state == State::Playing {
+                    ui.fila.forget_unplayed();
+                }
+                ui.forget_the_loss();
                 ui.fila.name_things();
                 ui.show_mode();
                 ui.bar.show_state(*state);
@@ -461,6 +625,14 @@ impl Ui {
                 ui.sync_video();
             }
             Event::Current(_) | Event::Queue => {
+                ui.forget_the_way_back();
+                if ui.player.is_empty() {
+                    ui.fila.forget_unplayed();
+                }
+                // what was on its way to a Fila that was emptied does not come, and nobody says so
+                if !ui.opener.is_slow() {
+                    ui.fila.show_waiting(false);
+                }
                 ui.close_question_if_gone();
                 ui.show_mode();
                 ui.refresh_all();
@@ -478,7 +650,8 @@ impl Ui {
             Event::Failed(at, reason) => {
                 ui.failed_while_playing(*at, reason, |path| failure::at_playback(&path))
             }
-            Event::Ended | Event::Seeked(_) => {}
+            Event::Ended => {}
+            Event::Seeked(_) => ui.agora.lyrics.follow(true),
             Event::Playback => {
                 ui.bar.show_playback(&ui.player);
                 ui.video.bar.show_playback(&ui.player);
@@ -489,19 +662,29 @@ impl Ui {
                 ui.sync_video();
             }
             Event::Mode => {
+                ui.forget_the_loss();
                 ui.show_mode();
                 ui.settings.show_state();
             }
             Event::DeviceVolume => ui.show_mode(),
             Event::NeedsConfirmation => ui.ask_the_volume(),
             Event::NeedsAnswer => ui.ask_what_to_do_with_the_refused(),
+            Event::Notice(notice @ Notice::Refused { index, .. }) => {
+                if let Some(track) = ui.player.tracks().get(*index) {
+                    ui.fila.say_refused(track.id, &notice.say());
+                }
+            }
             Event::Notice(notice) => ui.fila.say(&notice.say()),
         });
         let ui = self.clone();
         fold.connect_clicked(move |_| ui.fold(!ui.folded.get()));
         let ui = self.clone();
         self.pages.connect_row_activated(move |_, row| {
-            ui.show(if row.index() == 0 { Page::Fila } else { Page::Agora });
+            ui.show(match row.index() {
+                0 => Page::Biblioteca,
+                1 => Page::Fila,
+                _ => Page::Agora,
+            });
         });
         let ui = self.clone();
         self.foot
@@ -565,12 +748,20 @@ impl Ui {
         let files = move || ui.choose(false);
         let ui = self.clone();
         let folders = move || ui.choose(true);
-        let (f1, f2) = (files.clone(), files.clone());
-        let (d1, d2) = (folders.clone(), folders.clone());
+        let (f1, f2, f3) = (files.clone(), files.clone(), files.clone());
+        let (d1, d2, d3) = (folders.clone(), folders.clone(), folders.clone());
+        let ui = self.clone();
+        self.biblioteca.connect_wish(move |wish| {
+            let granting = ui.clone();
+            ui.opener.after_the_kept(move || granting.grant(wish));
+        });
         self.fila.open_files.connect_clicked(move |_| f1());
         self.fila.empty_open_files.connect_clicked(move |_| f2());
         self.fila.open_folder.connect_clicked(move |_| d1());
         self.fila.empty_open_folder.connect_clicked(move |_| d2());
+        let [open_files, open_folder] = self.biblioteca.openers();
+        open_files.connect_clicked(move |_| f3());
+        open_folder.connect_clicked(move |_| d3());
 
         // the keyboard
         let actions: [(&str, &str, Rc<dyn Fn()>); 7] = [
@@ -628,11 +819,25 @@ impl Ui {
         // a narrow window folds the side bar by itself
         let ui = self.clone();
         let was_narrow = Cell::new(false);
-        watch_size(&self.window, move |window| {
-            let narrow = window.width() > 0 && (window.width() as f64) < FOLD_BELOW * ui.text_scale.get();
+        let fold_if_narrow = Rc::new(move |width: i32| {
+            let narrow = width > 0 && f64::from(width) < FOLD_BELOW * ui.text_scale.get();
             if narrow != was_narrow.replace(narrow) && narrow {
                 ui.fold(true);
             }
+        });
+        // before it is first on the screen: folded later, it would have been made higher than it needs to be
+        let fold = fold_if_narrow.clone();
+        let ui = self.clone();
+        self.window.connect_realize(move |window| {
+            let (width, height) = window.default_size();
+            fold(width);
+            ui.float_if_there_is_room(height);
+        });
+        let ui = self.clone();
+        watch_size(&self.window, move |window| {
+            ui.make_room_for_the_lyrics();
+            fold_if_narrow(window.width());
+            ui.float_if_there_is_room(window.height());
         });
     }
 
@@ -656,6 +861,7 @@ impl Ui {
                     return;
                 }
                 *ui.warning.borrow_mut() = None;
+                ui.second_click.closes();
                 window.close();
                 if go {
                     ui.player.confirm_exclusive();
@@ -682,7 +888,9 @@ impl Ui {
             glib::Propagation::Proceed
         });
         warning.window.add_controller(keys);
+        self.second_click.watch(&warning.window);
         *self.warning.borrow_mut() = Some(warning.clone());
+        self.second_click.changes();
         warning.window.present();
         #[cfg(feature = "test-hooks")]
         if self.answers_the_warning.get() {
@@ -693,12 +901,17 @@ impl Ui {
     /// Shows the question about the tracks the device does not take (once for a Fila). "Pular estas",
     /// the Escape key and closing the window are the same answer; nothing plays until it is given.
     fn ask_what_to_do_with_the_refused(&self) {
-        if self.asking.borrow().is_some() {
-            return;
-        }
         let Some(question) = self.player.question() else {
             return;
         };
+        if let Some(asking) = self.asking() {
+            let said = asking.song.text();
+            asking.show(&question);
+            if asking.song.text() != said {
+                announce(&asking.skip, &asking.song.text());
+            }
+            return;
+        }
         let asking = Asking::new(self.window.upcast_ref(), &question);
         // the sheet of the look is for the classes of the main window: this one wears them too
         for class in self.window.css_classes() {
@@ -712,6 +925,7 @@ impl Ui {
                     return;
                 }
                 *ui.asking.borrow_mut() = None;
+                ui.second_click.closes();
                 window.close();
                 ui.player.answer_refused(answer);
             }
@@ -734,7 +948,9 @@ impl Ui {
             glib::Propagation::Proceed
         });
         asking.window.add_controller(keys);
+        self.second_click.watch(&asking.window);
         *self.asking.borrow_mut() = Some(asking.clone());
+        self.second_click.changes();
         asking.window.present();
     }
 
@@ -800,7 +1016,8 @@ impl Ui {
         };
         let (ui, reason) = (self.clone(), reason.to_owned());
         let say = move |title: &str, kind: &failure::Failure| {
-            ui.fila.say_with_detail(
+            ui.fila.say_skipped(
+                track.id,
                 &fill(
                     gettext("Não toca: {}. {} A Fila segue para a próxima."),
                     &[title, &kind.sentence()],
@@ -825,6 +1042,7 @@ impl Ui {
     /// What the file chooser answered: the files open and the first plays; a closed chooser changes
     /// nothing; a chooser that could not be shown says so.
     pub fn chosen(&self, result: Result<gtk::gio::ListModel, glib::Error>) {
+        self.second_click.closes();
         match intake::chosen(result) {
             intake::Chosen::Files(files) => self.take(files),
             intake::Chosen::Nothing => {}
@@ -854,24 +1072,49 @@ impl Ui {
         self.open_and_say(&files.paths, &files.said(), true);
     }
 
+    /// Brings back the Fila of the last session, and keeps this one's for the next.
+    pub fn keep_fila(&self, data_home: &Path) -> Keeper {
+        Keeper::start(data_home, &self.player, &self.opener)
+    }
+
     /// Opens files and folders into the Fila; with `play`, the first of them starts playing.
     pub fn open_paths(&self, paths: &[PathBuf], play: bool) {
         self.open_and_say(paths, "", play);
     }
 
     fn open_and_say(&self, paths: &[PathBuf], extra: &str, play: bool) {
-        let opened = self.opener.open(paths);
-        let said = [opened.said.as_str(), extra]
-            .into_iter()
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.fila.say(&said);
         // the Fila first: a video that starts takes the window from there
         self.show(Page::Fila);
-        if play && let Some(first) = opened.first {
-            self.player.play_index(first);
-        }
+        let (fila, extra) = (self.fila.clone(), extra.to_owned());
+        let player = self.player.clone();
+        self.opener.open(paths, play, move |opened| {
+            // with a song playing, "without playing" would be read of what is heard
+            let unplayed = opened.unplayed && player.state() != State::Playing;
+            let unplayed = unplayed.then(fila::came_unplayed).unwrap_or_default();
+            let said = [unplayed, opened.said, extra]
+                .into_iter()
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            // one that came late leaves what a newer one said
+            if opened.late {
+                fila.say_left_out_too(&said);
+            } else {
+                fila.say_left_out(&said);
+            }
+        });
+        let (fila, opener) = (self.fila.clone(), Rc::downgrade(&self.opener));
+        glib::spawn_future_local(async move {
+            glib::timeout_future(SLOW).await;
+            if opener.upgrade().is_some_and(|opener| opener.is_slow()) {
+                fila.show_waiting(true);
+            }
+        });
+    }
+
+    /// Whether something that was opened is not in the Fila yet.
+    pub fn is_opening(&self) -> bool {
+        self.opener.is_opening()
     }
 
     /// The window follows what plays: a video takes it, and what it showed before comes back when
@@ -958,12 +1201,14 @@ impl Ui {
         }
         self.set_fullscreen(false);
         self.show_in_mini();
+        self.second_click.changes();
         self.window.set_visible(false);
         self.mini.window.present();
     }
 
     /// The small window goes away and the big one is back.
     pub fn leave_mini(&self) {
+        self.second_click.closes();
         self.mini.window.set_visible(false);
         self.window.present();
     }
@@ -975,6 +1220,7 @@ impl Ui {
     /// Puts the window of the program on the screen: the big one, also when the small one was up.
     pub fn present(&self) {
         if self.is_mini() {
+            self.second_click.closes();
             self.mini.window.set_visible(false);
         }
         self.window.present();
@@ -1081,6 +1327,42 @@ impl Ui {
         glib::Propagation::Stop
     }
 
+    /// Does to the Fila what the person asks for in the library.
+    fn grant(&self, wish: Wish) {
+        match wish {
+            Wish::Play(tracks, at) => {
+                // a list of the library that nothing was added to is not what the person would miss: the way back stays
+                // the one to the Fila there was before it
+                let kept = self.before.take();
+                let left = self.player.replace(tracks, at);
+                *self.before.borrow_mut() = Some(kept.unwrap_or(left));
+                self.fila.bring();
+                self.biblioteca.say_replaced();
+            }
+            Wish::Append(track) => {
+                let title = track.title.clone();
+                self.player.append(vec![*track]);
+                self.biblioteca.say_added(&title);
+            }
+            Wish::Undo => {
+                let before = self.before.take();
+                if let Some(before) = before {
+                    self.opener.restore(before);
+                    self.fila.bring();
+                }
+            }
+        }
+        self.told_of.set(self.player.changes());
+    }
+
+    /// Something else came to the Fila, or left it: there is no way back to the one before.
+    fn forget_the_way_back(&self) {
+        if self.told_of.replace(self.player.changes()) != self.player.changes() {
+            self.before.take();
+            self.biblioteca.forget_what_was_said();
+        }
+    }
+
     pub fn show(&self, page: Page) {
         // "Reproduzindo agora" of a video is the video
         let page = if page == Page::Agora && self.video_track.get().is_some() {
@@ -1096,8 +1378,9 @@ impl Ui {
             aurora::SOFT
         });
         self.sidebar
-            .set_visible(matches!(page, Page::Fila | Page::Settings));
+            .set_visible(matches!(page, Page::Biblioteca | Page::Fila | Page::Settings));
         self.bar.root.set_visible(page != Page::Video);
+        self.lay_the_bar();
         if page == Page::Video {
             self.video.entered();
         } else if page != Page::Agora {
@@ -1106,6 +1389,7 @@ impl Ui {
         if page == Page::Settings {
             // the list of devices is asked for now, when the person looks at it
             self.settings.refresh();
+            self.folders.refresh();
         }
         if let Some(row) = self.foot.row_at_index(0) {
             if page == Page::Settings {
@@ -1114,7 +1398,7 @@ impl Ui {
                 row.remove_css_class("current");
             }
         }
-        for (at, name) in [(0, Page::Fila), (1, Page::Agora)] {
+        for (at, name) in [(0, Page::Biblioteca), (1, Page::Fila), (2, Page::Agora)] {
             if let Some(row) = self.pages.row_at_index(at) {
                 if name == page {
                     row.add_css_class("current");
@@ -1125,18 +1409,47 @@ impl Ui {
         }
     }
 
+    fn float_if_there_is_room(&self, height: i32) {
+        // in full screen there is no title bar to leave room for
+        let title_bar = if self.header.is_visible() { 0 } else { TITLE_BAR };
+        let low = height > 0 && f64::from(height + title_bar) < floats_from(self.text_scale.get());
+        if low != self.low.replace(low) {
+            self.lay_the_bar();
+        }
+    }
+
+    /// A narrow window gives the bar its whole width, and a low one its whole height: no room is left to float.
+    fn lay_the_bar(&self) {
+        let floats = !self.folded.get() && !self.low.get();
+        if floats {
+            self.bar.root.remove_css_class("estreita");
+        } else {
+            self.bar.root.add_css_class("estreita");
+        }
+        self.under_the_bar
+            .set_visible(floats && self.bar.root.is_visible());
+    }
+
     pub fn fold(&self, folded: bool) {
         self.folded.set(folded);
         if folded {
             self.sidebar.add_css_class("narrow");
-            // a narrow window gives the bar its whole width: no room is left to float
-            self.bar.root.add_css_class("estreita");
         } else {
             self.sidebar.remove_css_class("narrow");
-            self.bar.root.remove_css_class("estreita");
         }
+        self.lay_the_bar();
+        // folded it is as wide as one icon: the fold goes under the mark, and each icon to the middle of its row
+        let (along, place) = if folded {
+            (gtk::Orientation::Vertical, gtk::Align::Center)
+        } else {
+            (gtk::Orientation::Horizontal, gtk::Align::Fill)
+        };
+        self.brand.set_orientation(along);
         for label in self.labels.iter() {
             label.set_visible(!folded);
+            if let Some(line) = label.parent() {
+                line.set_halign(place);
+            }
         }
     }
 
@@ -1150,6 +1463,16 @@ impl Ui {
     }
 
     /// The list of the mode, in the bar of the window and in the one over the video.
+    /// The device was lost, or could not be had: over when the music plays again.
+    fn forget_the_loss(&self) {
+        if self.player.has_its_output() {
+            match self.player.last_notice() {
+                None | Some(Notice::Refused { .. }) => {}
+                Some(notice) => self.fila.forget(&notice.say()),
+            }
+        }
+    }
+
     fn show_mode(&self) {
         self.settings.show_mode();
         self.bar.show_mode(&self.player);
@@ -1167,6 +1490,18 @@ impl Ui {
         self.fila.refresh();
     }
 
+    /// Whether something will wake by itself to show the next line of the lyrics.
+    #[cfg(feature = "test-hooks")]
+    pub fn lyrics_wait(&self) -> bool {
+        self.agora.lyrics.is_waiting()
+    }
+
+    fn make_room_for_the_lyrics(&self) {
+        let width = f64::from(self.window.width());
+        self.agora
+            .show_narrow(width > 0.0 && width < LYRICS_BELOW * self.text_scale.get());
+    }
+
     /// How many times the look was applied to this window since it was made.
     pub fn looks_applied(&self) -> u32 {
         self.applied.get()
@@ -1177,6 +1512,8 @@ impl Ui {
     pub fn apply_look(&self, look: &Look) {
         self.applied.set(self.applied.get() + 1);
         self.text_scale.set(look.text_scale);
+        self.biblioteca.grow_covers(look.text_scale);
+        self.make_room_for_the_lyrics();
         self.provider.load_from_string(&look::css(look));
         for class in ["escuro", "claro"] {
             self.window.remove_css_class(class);

@@ -74,6 +74,7 @@ fn the_window_opens_what_it_is_given_resizes_by_its_width_and_is_named_and_reach
     let mut before = BTreeMap::new();
     fingerprint(dir.path(), &mut before);
     ui.open_paths(&[path_in(&dir, "album")], false);
+    wait_opened(&ui);
     assert_eq!(
         player.len(),
         4,

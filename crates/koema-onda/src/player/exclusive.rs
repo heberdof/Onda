@@ -40,7 +40,7 @@ use crate::{
     config::{self, SaveError, Settings},
     i18n::{fill, gettext},
     signal::{Signal, refusal_text},
-    track::{Take, Track},
+    track::{RUN_LIMIT, Take, Track},
 };
 
 /// The name other programs are shown for whoever holds the card, and the priority it asks with
@@ -360,6 +360,8 @@ pub(super) struct Exclusive {
     answer: Cell<Option<OnRefusal>>,
     /// The track whose turn came before the question was answered: nothing plays until it is.
     asking: Cell<Option<usize>>,
+    /// The person paused while that question waited: the song it stopped is not to sound by itself.
+    paused_at_the_question: Cell<bool>,
     /// The current track plays in the shared mode because of the answer; the device is not Onda's.
     diverted: Cell<bool>,
     /// The devices for which the person confirmed that the sound goes out at the device's own volume
@@ -426,6 +428,7 @@ impl Exclusive {
                 wanted: Cell::new(false),
                 answer: Cell::new(None),
                 asking: Cell::new(None),
+                paused_at_the_question: Cell::new(false),
                 diverted: Cell::new(false),
                 confirmed: RefCell::default(),
                 waiting: Cell::new(None),
@@ -538,6 +541,14 @@ impl Player {
         }
     }
 
+    /// Files were read, or added: the piece was handed only what had been read when it started, and what is known now
+    /// follows with no gap too. When it has already written all of its track, the Fila goes on as at the end of a piece.
+    pub(super) fn follow_what_is_known(&self) {
+        if self.device_is_open() {
+            self.follow_in_the_new_order();
+        }
+    }
+
     /// Hands the piece what follows the track it plays, in the play order of now; whether it took it.
     fn follow_in_the_new_order(&self) -> bool {
         let ex = self.ex();
@@ -557,6 +568,11 @@ impl Player {
         let Some(run) = run.as_mut() else {
             return false;
         };
+        let held = &run.map[playing + 1..];
+        if held == map || held.len() >= RUN_LIMIT / 2 && map.starts_with(held) {
+            // it has them, or many of them: the next file, which it may have open, is not opened again
+            return true;
+        }
         if !run
             .player
             .as_ref()
@@ -638,6 +654,14 @@ impl Player {
     /// then give the answer to [`Player::update`]. Nothing starts before that.
     pub fn set_reader(&self, reader: impl Fn(Track) + 'static) {
         *self.ex().reader.borrow_mut() = Some(Rc::new(reader));
+    }
+
+    /// Has the file of a track of the library read ahead of the others, when it was not yet: what shows it asks.
+    pub(crate) fn read_soon(&self, track: &Track) {
+        let reader = self.ex().reader.borrow().clone();
+        if let Some(reader) = reader.filter(|_| track.of_library && !track.read) {
+            reader(track.clone());
+        }
     }
 
     /// Whether a track is waiting for its file to be read before it starts.
@@ -835,6 +859,7 @@ impl Player {
         self.give_back();
         self.ex().diverted.set(false);
         self.ex().asking.set(Some(index));
+        self.ex().paused_at_the_question.set(false);
         self.emit(Event::Current(Some(index)));
         self.set_state(State::Stopped);
         self.emit(Event::Mode);
@@ -849,26 +874,51 @@ impl Player {
             return;
         };
         ex.answer.set(Some(answer));
-        self.play_index_from(at, self.going_on(at));
+        if ex.paused_at_the_question.take() && answer == OnRefusal::Skip {
+            self.wait_after_refused(at);
+        } else {
+            self.play_index_from(at, self.going_on(at));
+        }
         self.emit(Event::Queue);
     }
 
     /// "Pular estas": the Fila goes on to the next track the device takes after `index`, or ends.
     pub(super) fn skip_refused(&self, index: usize) {
-        let next = {
-            let shared = self.0.shared.lock().expect("the Fila's lock");
-            (index + 1..shared.queue.tracks.len()).find(|&at| {
-                let track = &shared.queue.tracks[at];
-                track.problem.is_none() && (track.refusal.is_none() || track.video)
-            })
-        };
-        match next {
+        match self.after_refused(index) {
             Some(at) => self.play_index(at),
-            None => {
-                self.end_of_queue();
-                self.say(Notice::NothingLeft);
-            }
+            None => self.nothing_left(),
         }
+    }
+
+    /// The same, when the person paused before the answer: the next one waits at its beginning until it is asked for.
+    fn wait_after_refused(&self, index: usize) {
+        let Some(at) = self.after_refused(index) else {
+            return self.nothing_left();
+        };
+        self.0.shared.lock().expect("the Fila's lock").queue.current = Some(at);
+        self.ex().going_on.set(None);
+        self.hold_at(0);
+        self.set_state(State::Paused);
+        self.emit(Event::Current(Some(at)));
+        self.emit(Event::Mode);
+    }
+
+    fn after_refused(&self, index: usize) -> Option<usize> {
+        let shared = self.0.shared.lock().expect("the Fila's lock");
+        shared.queue.following_that(index, Track::is_taken)
+    }
+
+    fn nothing_left(&self) {
+        self.end_of_queue();
+        self.say(Notice::NothingLeft);
+    }
+
+    /// The track of the Fila the exclusive player took last, when there is one.
+    pub(super) fn taken_by_the_device(&self) -> Option<usize> {
+        let run = self.ex().run.borrow();
+        let run = run.as_ref()?;
+        let taken = run.player.as_ref()?.taken();
+        run.map.get(taken).or(run.map.last()).copied()
     }
 
     /// Where the device is built: the one place. It is given the name the person wrote. The default
@@ -1152,7 +1202,15 @@ impl Player {
         let asked = (!on && self.waiting_for_confirmation() && self.state() == State::Stopped)
             .then(|| self.held_position())
             .flatten();
-        let place = asked.or(self.position());
+        // a song the question of the refused stopped goes on, as one that sounds, unless the person paused it since
+        let stopped = (!on)
+            .then(|| self.current().and_then(|at| self.place_at_the_question(at)))
+            .flatten();
+        let (asked, stopped) = match ex.paused_at_the_question.get() {
+            true => (asked.or(stopped), None),
+            false => (asked, stopped),
+        };
+        let place = asked.or(stopped).or(self.position());
         ex.wanted.set(on);
         // a song that waits goes on from there in the other mode; it is said before anybody is told
         ex.held_at
@@ -1192,7 +1250,7 @@ impl Player {
         } else {
             // a track that waited for its file to be read starts now, in the shared mode, as what it is
             let was_reading = self.waiting_for_reading();
-            let was_playing = was_reading || (changes && self.state() == State::Playing);
+            let was_playing = was_reading || stopped.is_some() || (changes && self.state() == State::Playing);
             let was_paused = changes && self.state() == State::Paused;
             // what was chosen while the mode was on holds from here: the next start uses it
             if let Some(chosen) = ex.pending.take() {
@@ -1814,6 +1872,19 @@ impl Player {
         self.ex().start_at.set(place.map(|ns| (index, ns)));
     }
 
+    /// A pause while the question about the tracks the device does not take waits: nothing sounds already.
+    pub(super) fn pause_at_the_question(&self) {
+        let waits = self.ex().asking.get().is_some();
+        self.ex().paused_at_the_question.set(waits);
+    }
+
+    /// Where the track `index` goes on from, when it was playing until the question about the tracks the device does
+    /// not take stopped it, and the question waits.
+    pub(super) fn place_at_the_question(&self, index: usize) -> Option<u64> {
+        let asked = self.ex().asking.get() == Some(index);
+        asked.then(|| self.going_on(index)).flatten()
+    }
+
     /// Where the track `index` goes on from, when it is the one that was playing as the mode was turned on.
     pub(super) fn going_on(&self, index: usize) -> Option<u64> {
         let (id, place) = self.ex().going_on.get()?;
@@ -1838,6 +1909,16 @@ impl Player {
     pub(super) fn held_position(&self) -> Option<u64> {
         let ex = self.ex();
         ex.held_at.get().or(ex.start_at.get().map(|(_, ns)| ns))
+    }
+
+    /// Whether the current track is paused at a place and nothing is built for it.
+    pub(super) fn is_held(&self) -> bool {
+        self.ex().held_at.get().is_some()
+    }
+
+    /// The current track goes on from `place` when the person asks for it.
+    pub(super) fn hold_at(&self, place: u64) {
+        self.ex().held_at.set(Some(place));
     }
 
     /// The clock: the device's volume moved from outside is followed. The program calls this once
@@ -1919,6 +2000,8 @@ impl Player {
                 *self.ex().signal.borrow_mut() = Signal::started(file, &agreement, guarantee);
                 // the device has said what it takes: what is left of the Fila is compared with it
                 self.mark_refused();
+                // so many are handed at a time, and what is added in the last moments of a track is not taken then
+                self.follow_what_is_known();
                 self.emit(Event::Mode);
             }
             ex::Event::Refused { index, refusal } => {
@@ -1968,7 +2051,7 @@ impl Player {
             ex::Event::Paused | ex::Event::Resumed | ex::Event::TrackFinished { .. } => {}
             ex::Event::Ended(ex::EndReason::Stopped) => {}
             ex::Event::Ended(ex::EndReason::QueueDone) => self.exclusive_queue_done(),
-            ex::Event::Ended(ex::EndReason::DeviceLost { error, .. }) => {
+            ex::Event::Ended(ex::EndReason::DeviceLost { error }) => {
                 let started = self.ex().run.borrow().as_ref().is_some_and(|run| run.started);
                 self.give_back_and_keep_the_place();
                 self.stopped_by_the_device(Notice::of_a_loss(started, error.message));

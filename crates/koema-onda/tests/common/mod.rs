@@ -41,6 +41,9 @@ fn runtime_folder() -> PathBuf {
 /// The environment of a child process of a test (the private bus, the private display): the same
 /// barrier, and nothing of the owner's session.
 pub fn barrier_env() -> Vec<(&'static str, String)> {
+    // each program has a library of its own: the Fila that one kept would come back in another
+    static DATA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let data = DATA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let root = barrier_root();
     let at = |name: &str| root.join(name).to_string_lossy().into_owned();
     let mut env = vec![
@@ -48,7 +51,7 @@ pub fn barrier_env() -> Vec<(&'static str, String)> {
         ("PIPEWIRE_REMOTE", at("no-pipewire")),
         ("ALSA_CONFIG_PATH", at("alsa.conf")),
         ("XDG_CONFIG_HOME", at("config")),
-        ("XDG_DATA_HOME", at("data")),
+        ("XDG_DATA_HOME", at(&format!("data{data}"))),
         ("XDG_CACHE_HOME", at("cache")),
         ("XDG_STATE_HOME", at("state")),
         ("XDG_RUNTIME_DIR", runtime_folder().to_string_lossy().into_owned()),
@@ -846,4 +849,61 @@ pub fn assert_centred(bar: &koema_onda::ui::Bar, what: &str) {
         bar.volume_button.is_mapped(),
         bar.title.is_mapped()
     );
+}
+
+/// A file whose reading stands still while this lives, as one of a network folder that stopped (up to 45 s, the
+/// system's limit): whoever opens it waits for the lease held here. No network, and nothing of it is in the program.
+pub struct Held(std::fs::File);
+
+unsafe extern "C" {
+    fn fcntl(file: i32, command: i32, ...) -> i32;
+}
+
+impl Held {
+    const SETSIG: i32 = 10;
+    const SETLEASE: i32 = 1024;
+    const GETLEASE: i32 = 1025;
+    const WRITE: i32 = 1;
+    /// A signal that does nothing by itself: the usual one of a lease ends the test.
+    const SIGURG: i32 = 23;
+
+    pub fn new(path: &Path) -> Self {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open(path).unwrap();
+        // SAFETY: the descriptor is open, and these commands take a whole number
+        let held = unsafe {
+            fcntl(file.as_raw_fd(), Self::SETSIG, Self::SIGURG) == 0
+                && fcntl(file.as_raw_fd(), Self::SETLEASE, Self::WRITE) == 0
+        };
+        assert!(held, "no lease: {}", std::io::Error::last_os_error());
+        Self(file)
+    }
+
+    /// Whether someone stands still at it.
+    pub fn is_waited_for(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is open, and this command takes nothing
+        let lease = unsafe { fcntl(self.0.as_raw_fd(), Self::GETLEASE) };
+        lease != Self::WRITE
+    }
+}
+
+/// Opens `paths` and waits until they are in the Fila.
+pub fn open(opener: &koema_onda::opener::Opener, paths: &[PathBuf]) -> koema_onda::opener::Opened {
+    let told = std::rc::Rc::new(std::cell::Cell::new(None));
+    let tell = told.clone();
+    opener.open(paths, false, move |opened| tell.set(Some(opened)));
+    let context = glib::MainContext::ref_thread_default();
+    wait(&context, 20, "what was opened is in the Fila", || {
+        !opener.is_opening()
+    });
+    told.take().unwrap()
+}
+
+/// Waits until what the window was asked to open is in the Fila.
+pub fn wait_opened(ui: &koema_onda::ui::Ui) {
+    let context = glib::MainContext::ref_thread_default();
+    wait(&context, 20, "what was opened is in the Fila", || {
+        !ui.is_opening()
+    });
 }

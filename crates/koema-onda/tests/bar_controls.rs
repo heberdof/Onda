@@ -104,6 +104,7 @@ fn the_bar_has_its_controls_in_order_and_each_does_what_it_says() {
         ui.window.present();
         pump(&context, 600);
         ui.open_paths(&tracks, true);
+        wait_opened(&ui);
         wait(&context, 20, "the files are read", || {
             pump(&context, 50);
             player.tracks().iter().all(|t| t.duration.is_some()) && player.state() == State::Playing
@@ -196,10 +197,11 @@ fn the_bar_has_its_controls_in_order_and_each_does_what_it_says() {
         player.set_shuffle(false);
 
         // ten seconds, by the buttons and by the keyboard's action, never past the ends
-        player.seek(5_000_000_000);
-        pump(&context, 400);
+        // in a pause: a song that plays goes on by as long as the machine takes to come back here
         player.pause();
         pump(&context, 300);
+        player.seek(5_000_000_000);
+        pump(&context, 400);
         let at = |ns: u64| (player.position().unwrap().abs_diff(ns)) < 500_000_000;
         ui.bar.forward.emit_clicked();
         pump(&context, 400);

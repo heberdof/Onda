@@ -92,7 +92,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
 
     // THE CHOOSER'S ANSWER
     // nothing chosen: nothing opens, the window stays as it was, the message on the screen stays
-    ui.fila.say("antes");
+    ui.fila.say_left_out("antes");
     ui.chosen(Ok(files(&[]).upcast()));
     assert_eq!(player.len(), 0);
     assert_eq!(ui.fila.notice_text(), "antes");
@@ -120,6 +120,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
     // one file: it joins the Fila and plays
     ui.show(Page::Agora);
     ui.chosen(Ok(files(&[&one]).upcast()));
+    wait_opened(&ui);
     assert_eq!(
         player.tracks().iter().map(|t| t.path.clone()).collect::<Vec<_>>(),
         [one.clone()]
@@ -135,6 +136,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
 
     // several: after the ones there, in the order chosen
     ui.chosen(Ok(files(&[&three, &two]).upcast()));
+    wait_opened(&ui);
     assert_eq!(
         player.tracks().iter().map(|t| t.path.clone()).collect::<Vec<_>>(),
         [one.clone(), three.clone(), two.clone()]
@@ -148,6 +150,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
 
     // a folder: read down through its folders, in a stable order
     ui.chosen(Ok(files(&[&path_in(&dir, "album")]).upcast()));
+    wait_opened(&ui);
     let names: Vec<String> = player.tracks()[3..]
         .iter()
         .map(|t| t.path.file_name().unwrap().to_string_lossy().into_owned())
@@ -157,6 +160,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
 
     // a file that does not play: it is queued, and the window says what happened in plain words
     ui.chosen(Ok(files(&[&text]).upcast()));
+    wait_opened(&ui);
     read(6);
     pump(&context, 700);
     let said = ui.fila.notice_text();
@@ -171,6 +175,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
     let mix = files(&[&three, &path_in(&dir, "album"), &missing]);
     mix.append(&gtk::gio::File::for_uri("https://exemplo.invalid/musica.mp3"));
     ui.chosen(Ok(mix.upcast()));
+    wait_opened(&ui);
     assert_eq!(player.len(), before + 3, "the file and the folder's two");
     let said = ui.fila.notice_text();
     assert!(
@@ -183,11 +188,13 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
     );
     read(before + 3);
     // only an address from elsewhere: nothing opens, and it is said
+    ui.fila.say_left_out("antes");
     ui.chosen(Ok({
         let only = gtk::gio::ListStore::new::<gtk::gio::File>();
         only.append(&gtk::gio::File::for_uri("smb://servidor/pasta/a.flac"));
         only.upcast()
     }));
+    wait_opened(&ui);
     assert_eq!(player.len(), before + 3);
     assert!(ui.fila.notice_text().contains("não está neste computador"));
 
@@ -195,7 +202,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
     let target = drop_target(&ui.window);
     let count = player.len();
     ui.show(Page::Agora);
-    ui.fila.say("antes");
+    ui.fila.say_left_out("antes");
     // an empty drop and one that is not files: refused, the window as it was
     // (the toolkit has no empty list: an empty drop is a value of the right kind with nothing in it)
     let empty = glib::Value::from_type(gtk::gdk::FileList::static_type());
@@ -211,6 +218,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
         gtk::gio::File::for_path(path_in(&dir, "album/disc2")),
     ]);
     assert!(drop_on(&target, &dropped.to_value()));
+    wait_opened(&ui);
     assert_eq!(player.len(), count + 2);
     assert_eq!(player.tracks()[count].path, one);
     assert_eq!(player.current(), Some(count));
@@ -223,6 +231,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
         gtk::gio::File::for_uri("https://exemplo.invalid/b.mp3"),
     ]);
     assert!(drop_on(&target, &mixed.to_value()));
+    wait_opened(&ui);
     assert_eq!(player.len(), count + 3);
     assert!(ui.fila.notice_text().contains("1 item não está neste computador"));
     read(count + 3);
@@ -230,7 +239,7 @@ fn what_is_chosen_or_dropped_is_decided_apart_from_the_dialog_and_the_gesture() 
     assert_eq!(std::fs::read(&text).unwrap(), b"words, not sound");
 
     // THE CHOOSER ITSELF: it opens on this display with its title, and closing it is a choice of nothing
-    ui.fila.say("antes");
+    ui.fila.say_left_out("antes");
     ui.choose(false);
     wait(&context, 20, "the chooser opens", || {
         pump(&context, 100);

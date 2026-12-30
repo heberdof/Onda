@@ -157,7 +157,7 @@ fn a_folder_opened_puts_the_dsd_files_in_the_list_and_says_why_a_sheet_over_one_
             let (sink, _capture) = sink();
             let player = Player::new(sink).unwrap();
             let opener = Opener::new(&player, cache.path(), |_| {});
-            let opened = opener.open(&[dir.path().to_owned()]);
+            let opened = open(&opener, &[dir.path().to_owned()]);
             assert!(opened.said.contains("o arquivo a.dsf é DSD"), "{:?}", opened.said);
             wait(&context, 20, "every file is read", || {
                 player.tracks().iter().all(|track| track.read)

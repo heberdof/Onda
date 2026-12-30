@@ -63,7 +63,8 @@ pub trait Sink: Send {
     /// Writes whole interleaved frames; may take fewer than offered (a short write).
     fn write(&mut self, frames: &[u8]) -> Result<Written, DeviceError>;
     /// Frames written and not yet played. `None`: it says it ran dry, which an unplugged device may say
-    /// too before it is gone; only the next write, or the drain, tells which. An error: the device is
+    /// too before it is gone. Neither the next write nor the drain tells which: such a device may still
+    /// be made ready and take whole buffers, and say that they were played. An error: the device is
     /// gone, and how much was played is not known any more.
     fn delay(&mut self) -> Result<Option<u64>, DeviceError> {
         Ok(Some(0))

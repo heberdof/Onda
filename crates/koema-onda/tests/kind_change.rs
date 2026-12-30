@@ -84,6 +84,7 @@ fn a_track_whose_kind_is_not_what_its_name_says_plays_as_what_it_is() {
     let next = path_in(&dir, "next.wav");
     write_wav(&next, 44100, &vec![800; 44100 * 2]);
     ui.open_paths(&[sound_only.clone(), next.clone()], true);
+    wait_opened(&ui);
     wait(&context, 40, "the second track plays after the first", || {
         pump(&context, 20);
         player.current() == Some(1) && player.position().is_some_and(|at| at > 500_000_000)
@@ -119,6 +120,7 @@ fn a_track_whose_kind_is_not_what_its_name_says_plays_as_what_it_is() {
     let done = watchdog(90);
     let video = clip(&dir, "really-a-video.flac", 20.0);
     ui.open_paths(&[video.clone()], true);
+    wait_opened(&ui);
     assert!(
         !player.tracks()[0].video,
         "the name says sound until the file is read"

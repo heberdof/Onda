@@ -10,6 +10,8 @@ use common::*;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use koema_onda::{
+    indexer::Report,
+    library::{Kept, Problem, Song},
     look::Look,
     ui::{Page, Ui},
 };
@@ -145,6 +147,19 @@ fn devices() -> Vec<Listed> {
     ]
 }
 
+fn library_songs() -> Vec<Kept> {
+    let song = |at: i64| Kept {
+        id: (at, 0),
+        added: at,
+        song: Song {
+            sound: format!("/nowhere/{at}.flac").into(),
+            title: format!("Faixa {at}"),
+            ..Song::default()
+        },
+    };
+    (0..30).map(song).collect()
+}
+
 #[test]
 fn larger_text_leaves_the_window_usable() {
     setup();
@@ -169,6 +184,129 @@ fn larger_text_leaves_the_window_usable() {
     let mut summary = Vec::new();
     let mut text_heights = Vec::new();
     for scale in [1.0, 1.25, 1.5] {
+        // in a window of its own: the private display ends itself now and then in one that goes on to the settings
+        let ui = Ui::new(&app, &player_with_songs(6), &look(scale));
+        ui.bar.freeze();
+        ui.window.set_default_size(1000, 700);
+        ui.window.present();
+        // a window too narrow for its words opens folded: one that folds later was already made higher than a low screen
+        let least = || ui.window.measure(gtk::Orientation::Vertical, 1000).0;
+        let opens = (least(), ui.is_folded());
+        pump(&context, 700);
+        assert_eq!(opens, (least(), ui.is_folded()), "scale {scale}, as it opens");
+        assert!(
+            ui.window.height() <= 768 - 48,
+            "scale {scale}: {} high",
+            ui.window.height()
+        );
+        // whatever is said over the Fila, the window still fits a low screen, and nothing is cut
+        let mut heights = Vec::new();
+        let endless = "um título sem fim ".repeat(500);
+        let left_out = |lines| vec!["Não toca: Exemplo"; lines].join("\n");
+        let failure = "Não toca: Outro";
+        // what an opening left out, what a late one did, a failure, and the lines of it all
+        for (first, late, failure, lines) in [
+            (String::new(), String::new(), "", 0),
+            (left_out(1), String::new(), "", 1),
+            (left_out(4), left_out(3), failure, 8),
+            // too much for the notice: it scrolls
+            (left_out(7), left_out(7), failure, 15),
+            (endless, String::new(), "", 0),
+        ] {
+            ui.fila.say_left_out(&first);
+            ui.fila.say_left_out_too(&late);
+            ui.fila.say(failure);
+            let said = ui.fila.notice_text();
+            pump(&context, 300);
+            // 768 points less a panel
+            assert!(
+                least() <= 768 - 48,
+                "scale {scale}, {lines} lines: {} high",
+                least()
+            );
+            heights.push(least());
+            if said.is_empty() {
+                continue;
+            }
+            let text = all_widgets(&ui.window)
+                .into_iter()
+                .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+                .find(|label| label.is_mapped() && label.text() == said)
+                .unwrap();
+            // the private display may draw it some turns later
+            wait(&context, 10, "the message has the height of its words", || {
+                text.height() >= text.layout().pixel_size().1
+            });
+            assert!(!text.layout().is_ellipsized(), "scale {scale}, {lines} lines");
+            if said.len() < 1000 {
+                assert_eq!(text.layout().line_count(), lines, "scale {scale}");
+            }
+        }
+        summary.push(format!("scale {scale}, least heights: {heights:?}"));
+        ui.window.destroy();
+        pump(&context, 300);
+
+        // as the program opens, in the size it really has: the least height counts before the display gives it another
+        let ui = Ui::new(&app, &player_with_songs(6), &look(scale));
+        ui.bar.freeze();
+        let (width, _) = ui.window.default_size();
+        assert_eq!(width, 1280, "the size the program opens with");
+        ui.window.present();
+        assert!(!ui.is_folded(), "scale {scale}: wide enough for the side bar");
+        let opens = ui.window.measure(gtk::Orientation::Vertical, width).0;
+        summary.push(format!(
+            "scale {scale}, as the program opens: least height {opens}"
+        ));
+        assert!(
+            opens <= 768 - 48,
+            "scale {scale}, as the program opens: {opens} high"
+        );
+        // and folded, the side bar is as wide as one icon whatever the size of the text
+        ui.fold(true);
+        pump(&context, 500);
+        let side = all_widgets(&ui.window)
+            .into_iter()
+            .find(|one| one.has_css_class("sidebar"))
+            .unwrap();
+        assert_eq!(side.width(), 50, "scale {scale}: the folded side bar");
+        ui.window.destroy();
+        pump(&context, 300);
+
+        // the two messages of the library at once, the first with the longest reason it can have
+        let ui = Ui::new(&app, &player_with_songs(6), &look(scale));
+        ui.bar.freeze();
+        ui.window.set_default_size(1000, 700);
+        ui.window.present();
+        ui.show(Page::Biblioteca);
+        ui.biblioteca.show(library_songs());
+        pump(&context, 700);
+        ui.biblioteca.tell(Report {
+            problem: Some(Problem::Damaged("/nowhere/a.db".into())),
+            ..Report::default()
+        });
+        ui.biblioteca.say_replaced();
+        for width in [1000, 420] {
+            if width == 420 {
+                narrow_to(&ui.window, &context, 420);
+            }
+            pump(&context, 700);
+            let height = ui.window.measure(gtk::Orientation::Vertical, width).0;
+            summary.push(format!(
+                "scale {scale}, library, {width} wide: least height {height}"
+            ));
+            assert!(
+                height <= 768 - 48,
+                "scale {scale}, library, {width} wide: {height}"
+            );
+            let on_library = problems(&ui);
+            assert!(
+                on_library.is_empty(),
+                "scale {scale}, library, {width}: {on_library:#?}"
+            );
+        }
+        ui.window.destroy();
+        pump(&context, 300);
+
         // a fresh window for each: the display's frame clock stops after many changes in one
         let player = player_with_songs(6);
         let ui = Ui::new(&app, &player, &look(scale));
@@ -245,10 +383,8 @@ fn larger_text_leaves_the_window_usable() {
             ui.settings.dop.is_mapped() && ui.settings.dop.is_sensitive(),
             "scale {scale}: the switch is there"
         );
-        ui.show(Page::Fila);
-        pump(&context, 500);
 
-        // the page "Reproduzindo agora"
+        // the page "Reproduzindo agora", with no stop at the Fila: the private display ends itself there now and then
         ui.show(Page::Agora);
         pump(&context, 700);
         let on_agora = problems(&ui);

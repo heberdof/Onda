@@ -7,6 +7,7 @@ use common::*;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use koema_onda::{
+    library::{Kept, Song},
     look::Look,
     player::Player,
     track::Track,
@@ -42,6 +43,15 @@ fn redraw(widget: &gtk::Widget) {
         redraw(&part);
         child = part.next_sibling();
     }
+}
+
+/// The button that shows the albums, somewhere in `widget`.
+fn albums(widget: &gtk::Widget) -> Option<gtk::ToggleButton> {
+    let button = widget.downcast_ref::<gtk::ToggleButton>();
+    if let Some(button) = button.filter(|button| button.label().is_some_and(|label| label == "Álbuns")) {
+        return Some(button.clone());
+    }
+    std::iter::successors(widget.first_child(), |child| child.next_sibling()).find_map(|child| albums(&child))
 }
 
 /// The width of each line of the ring's width and colour that GTK draws in `window` as it is now.
@@ -98,6 +108,14 @@ fn walk(
             break;
         }
         let kind = format!("{} {:?}", at.css_name(), at.css_classes());
+        // a page that scrolls brings it into sight
+        if let Some(page) = at.ancestor(gtk::Viewport::static_type()) {
+            wait(context, 30, &format!("{place}: {kind} is in sight"), || {
+                redraw(window.upcast_ref());
+                let there = at.compute_bounds(&page).unwrap();
+                there.y() >= 0.0 && there.y() + there.height() <= page.height() as f32
+            });
+        }
         // the same stop with the ring put away: what is left is not the ring
         let mut added = rings(window, context, accent);
         let shown = pixels(window, context);
@@ -200,14 +218,32 @@ fn the_ring_is_only_around_what_has_the_focus() {
         ui.bar.freeze();
         ui.window.set_default_size(1280, 800);
         ui.window.present();
+        // two albums, for the cards
+        let songs = (0..2).map(|at| Kept {
+            id: (at, 0),
+            added: at,
+            song: Song {
+                sound: format!("/music/{at}/1.flac").into(),
+                title: format!("Song {at}"),
+                album: format!("Album {at}"),
+                ..Song::default()
+            },
+        });
+        ui.biblioteca.show(songs.collect());
         pump(&context, 500);
 
         for (page, name) in [
             (Page::Fila, "Fila"),
+            (Page::Biblioteca, "Biblioteca"),
             (Page::Settings, "Configurações"),
             (Page::Agora, "Agora"),
         ] {
             ui.show(page);
+            if page == Page::Biblioteca {
+                albums(ui.window.upcast_ref())
+                    .expect("the button of the albums")
+                    .emit_clicked();
+            }
             pump(&context, 700);
             let place = format!("{name}, dark {dark}, reduce motion {reduce_motion}");
             let stops = walk(&ui.window, &context, &accent, &place, &mut wrong);
@@ -220,6 +256,7 @@ fn the_ring_is_only_around_what_has_the_focus() {
                 "{place}: {stops:?}"
             );
             match page {
+                Page::Biblioteca => assert!(reached("child"), "{place}: {stops:?}"),
                 Page::Fila => assert!(reached("row") && reached("pilula"), "{place}: {stops:?}"),
                 Page::Settings => {
                     assert!(reached("checkbutton") || reached("switch"), "{place}: {stops:?}")

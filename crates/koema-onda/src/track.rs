@@ -23,6 +23,8 @@ pub struct Track {
     pub problem: Option<String>,
     /// What kind of failure `problem` is, once the reader has looked into it (the window says it in plain words).
     pub failure: Option<crate::failure::Failure>,
+    /// Whether its file stops before its end: it plays what there is of it.
+    pub cut: bool,
     /// Whether `problem` is only the exclusive mode's, which could not read the file its own way: it is
     /// forgotten when that mode is turned off, because the shared mode may play the file.
     pub only_exclusive: bool,
@@ -37,6 +39,9 @@ pub struct Track {
     /// Whether the file has been read (what it is, or why it does not play). Until then `video` is
     /// only a guess from the name.
     pub read: bool,
+    /// Whether the library gave it: its tags and length are known, and the file is read (for the cover and the words)
+    /// only when the track plays or is on the screen.
+    pub of_library: bool,
     /// The stretch of the file this track is, when it is one song of a cue sheet (the title, the artist
     /// and the length are then the sheet's, not the file's).
     pub cue: Option<onda_exclusivo::Span>,
@@ -52,6 +57,11 @@ pub fn nanos_of(units: u64) -> u64 {
 pub const NOTHING: u64 = 1_000_000;
 
 impl Track {
+    /// Whether it plays where the device decides: no problem with it, and not refused (a video never is).
+    pub(crate) fn is_taken(&self) -> bool {
+        self.problem.is_none() && (self.refusal.is_none() || self.video)
+    }
+
     /// A track known only by its file: the title is the file's name until the tags are read.
     pub fn from_path(path: &Path) -> Self {
         let title = path
@@ -70,11 +80,13 @@ impl Track {
             format: String::new(),
             problem: None,
             failure: None,
+            cut: false,
             only_exclusive: false,
             refusal: None,
             sound: None,
             video: crate::scan::is_video(path),
             read: false,
+            of_library: false,
             cue: None,
         }
     }
@@ -102,10 +114,23 @@ impl Track {
         }
     }
 
+    /// Whether some of its sound is missing from a file cut after `left` nanoseconds. A song of a cue sheet that ends
+    /// before that has all of it.
+    pub fn loses_to(&self, left: u64) -> bool {
+        self.end_nanos().is_none_or(|end| end > left + NOTHING)
+    }
+
     /// Whether `next` goes on in the same file from where this track ends: the two are songs of one
     /// sheet that follow each other, so the sound need not stop between them.
     pub fn continues_into(&self, next: &Track) -> bool {
         self.path == next.path && matches!((self.cue, next.cue), (Some(a), Some(b)) if a.to == Some(b.from))
+    }
+
+    /// Its file is not there, and `why` is what the system said of it: it does not play, and there is nothing to read.
+    pub fn lose(&mut self, why: &str) {
+        self.problem = Some(why.to_owned());
+        self.failure = Some(crate::failure::Failure::Missing);
+        self.read = true;
     }
 
     /// The `file://` address GStreamer and MPRIS take.
@@ -179,15 +204,19 @@ impl Queue {
     }
 
     /// Puts `track` at the end, with a number of its own, and says where it went.
-    pub fn push(&mut self, mut track: Track) -> usize {
+    pub fn push(&mut self, track: Track) -> usize {
+        self.push_after(track, self.current)
+    }
+
+    /// The same, when what comes next was chosen already up to `chosen`: with the shuffle on it is drawn after that one.
+    pub fn push_after(&mut self, mut track: Track, chosen: Option<usize>) -> usize {
         self.next_id += 1;
         track.id = self.next_id;
         self.tracks.push(track);
         let at = self.tracks.len() - 1;
         if self.shuffled {
             // a track that comes while the shuffle is on is drawn into what has not played yet
-            let from = self
-                .current
+            let from = chosen
                 .and_then(|c| self.position_in_order(c))
                 .map_or(0, |p| p + 1);
             let place = from + self.draw(self.order.len() - from + 1);
@@ -224,20 +253,44 @@ impl Queue {
     /// Turns the shuffle on (a new draw: the current track first, the others in a random order, each
     /// once) or off (the Fila goes on in its own order from the track playing).
     pub fn set_shuffle(&mut self, on: bool) {
+        self.set_shuffle_after(on, &[]);
+    }
+
+    /// The same, when what comes next was chosen already, up to the last of `chosen`: they play first, and the others
+    /// are drawn after them.
+    pub fn set_shuffle_after(&mut self, on: bool, chosen: &[usize]) {
         self.shuffled = on;
         self.order.clear();
         if !on {
             return;
         }
+        for &at in self.current.iter().chain(chosen) {
+            if !self.order.contains(&at) {
+                self.order.push(at);
+            }
+        }
         let mut rest: Vec<usize> = (0..self.tracks.len())
-            .filter(|&at| Some(at) != self.current)
+            .filter(|at| !self.order.contains(at))
             .collect();
         for at in (1..rest.len()).rev() {
             let other = self.draw(at + 1);
             rest.swap(at, other);
         }
-        self.order.extend(self.current);
         self.order.extend(rest);
+    }
+
+    /// With the shuffle on, plays in `order`, when that is an order of all the tracks; another changes nothing.
+    pub fn set_order(&mut self, order: Vec<usize>) {
+        let mut each = order.clone();
+        each.sort_unstable();
+        if self.shuffled && each.into_iter().eq(0..self.tracks.len()) {
+            self.order = order;
+        }
+    }
+
+    /// The drawn order; empty with the shuffle off.
+    pub fn drawn_order(&self) -> &[usize] {
+        &self.order
     }
 
     fn position_in_order(&self, index: usize) -> Option<usize> {
@@ -263,6 +316,11 @@ impl Queue {
     /// The track that plays after `index` when the person asks for the next one: the following one in
     /// the play order that has not failed; after the last, the first when the Fila repeats.
     pub fn following(&self, index: usize) -> Option<usize> {
+        self.following_that(index, |track| track.problem.is_none())
+    }
+
+    /// The first one after `index`, in the same way, that is one of the `wanted`.
+    pub fn following_that(&self, index: usize, wanted: impl Fn(&Track) -> bool) -> Option<usize> {
         let order = self.play_order();
         let at = order.iter().position(|&track| track == index)?;
         let wrap = (self.repeat == Repeat::Queue).then(|| order[..=at].iter().copied());
@@ -270,7 +328,7 @@ impl Queue {
             .iter()
             .copied()
             .chain(wrap.into_iter().flatten())
-            .find(|&track| self.tracks[track].problem.is_none())
+            .find(|&track| wanted(&self.tracks[track]))
     }
 
     /// The track that plays after `index` when it ends by itself: the same one when it repeats.
@@ -288,13 +346,18 @@ impl Queue {
 
     /// The track before `index` in the play order that has not failed.
     pub fn before(&self, index: usize) -> Option<usize> {
+        self.before_that(index, |track| track.problem.is_none())
+    }
+
+    /// The first one before `index`, in the same way, that is one of the `wanted`.
+    pub fn before_that(&self, index: usize, wanted: impl Fn(&Track) -> bool) -> Option<usize> {
         let order = self.play_order();
         let at = order.iter().position(|&track| track == index)?;
         order[..at]
             .iter()
             .rev()
             .copied()
-            .find(|&track| self.tracks[track].problem.is_none())
+            .find(|&track| wanted(&self.tracks[track]))
     }
 
     /// What the exclusive player is handed when it starts at `index`: the tracks that follow in the
@@ -438,6 +501,19 @@ mod tests {
         queue.set_shuffle(false);
         assert_eq!(queue.following(3), Some(4));
         assert_eq!(queue.before(3), Some(2));
+    }
+
+    #[test]
+    fn what_was_chosen_already_plays_first_when_the_shuffle_is_turned_on() {
+        let mut queue = plain(8);
+        queue.current = Some(3);
+        // the one playing is among them when it repeats
+        queue.set_shuffle_after(true, &[3, 4, 5]);
+        let order = queue.play_order();
+        assert_eq!(order[..3], [3, 4, 5]);
+        let mut all = order;
+        all.sort();
+        assert_eq!(all, (0..8).collect::<Vec<_>>(), "each once");
     }
 
     #[test]

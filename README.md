@@ -13,8 +13,12 @@ Tocador de música e vídeo para Linux. É o tocador padrão do KoemaOS e roda t
 ## O que ele se propõe a fazer
 
 - Tocar os arquivos de música e de vídeo do computador.
-- Ter dois modos de som. No **modo compartilhado**, o do dia a dia, o som passa pela mistura do sistema. No **modo exclusivo**, o Onda fala direto com o aparelho de som e garante que cada amostra chega a ele com o valor que tem no arquivo; a garantia aparece na tela, e quando não dá para cumprir ele diz o motivo em vez de converter.
+- Reunir as músicas numa **Biblioteca**, por faixas e por álbuns. O Onda procura nas pastas de música e de vídeos do sistema e nas que você acrescentar em Configurações, e acompanha o que muda nelas. Ele só lê os arquivos: não muda nem apaga nenhum.
+- Guardar a **Fila**. Quando você abre o Onda de novo, ela volta como estava, em silêncio, no ponto em que a música parou.
+- Ter dois modos de som. No **modo compartilhado**, o do dia a dia, o som passa pela mistura do sistema. No **modo exclusivo**, o Onda fala direto com o aparelho de som e garante que cada amostra chega a ele com o valor que tem no arquivo; a garantia aparece na tela, e quando não dá para cumprir ele diz o motivo em vez de converter. O Onda sempre abre no modo compartilhado: o exclusivo é ligado a cada vez, e o aparelho escolhido para ele fica guardado.
 - Funcionar sozinho: esta pasta não depende de nenhum outro programa do KoemaOS para compilar.
+
+A Biblioteca e a Fila ficam guardadas só no seu computador, na pasta `~/.local/share/onda`. Os nomes dos vídeos dessas pastas também ficam ali, embora ainda não apareçam na Biblioteca.
 
 Os termos estão em [`GLOSSARY.md`](GLOSSARY.md) e as decisões de projeto em [`docs/adr/`](docs/adr/).
 
@@ -46,6 +50,8 @@ Para conferir as licenças das bibliotecas, com o `cargo-deny` e uma lista das a
 
 GPL-3.0 ou posterior. O texto está em [`LICENSE`](LICENSE).
 
+O vídeo usa o gst-plugin-gtk4, sob a MPL-2.0; o texto dela e o endereço do código vão dentro de cada pacote.
+
 A música das capturas é *Wake up, heroic figure*, de Komiku, do álbum *It's Time For Adventure! Vol 4*, em domínio público (CC0), tirada do Internet Archive.
 
 ---
@@ -62,8 +68,12 @@ A music and video player for Linux. It is the default player of KoemaOS and also
 ### What it sets out to do
 
 - Play the music and video files on the computer.
-- Have two sound modes. In the **shared mode**, the everyday one, the sound goes through the system's mix. In the **exclusive mode**, Onda talks straight to the sound device and makes sure every sample reaches it with the value it has in the file; the guarantee shows on screen, and when it cannot be kept, Onda says why instead of converting.
+- Gather your music in a **Library**, by tracks and by albums. Onda looks in the system's music and videos folders and in the ones you add in Settings, and follows what changes in them. It only reads the files: it never changes or deletes any.
+- Keep the **Queue**. When you open Onda again, it comes back as it was, silent, at the point where the music stopped.
+- Have two sound modes. In the **shared mode**, the everyday one, the sound goes through the system's mix. In the **exclusive mode**, Onda talks straight to the sound device and makes sure every sample reaches it with the value it has in the file; the guarantee shows on screen, and when it cannot be kept, Onda says why instead of converting. Onda always opens in the shared mode: the exclusive one is turned on each time, and the device chosen for it is kept.
 - Stand on its own: this folder depends on no other KoemaOS program to build.
+
+The Library and the Queue are kept only on your computer, in the folder `~/.local/share/onda`. The names of the videos in those folders are kept there too, though they do not show in the Library yet.
 
 The terms are in [`GLOSSARY.md`](GLOSSARY.md) and the design decisions in [`docs/adr/`](docs/adr/) (in Portuguese).
 
@@ -94,6 +104,8 @@ To check the licences of the libraries, with `cargo-deny` and a list of the acce
 ### Licence
 
 GPL-3.0 or later. The text is in [`LICENSE`](LICENSE).
+
+Video uses gst-plugin-gtk4, under the MPL-2.0; its text and the address of its source are inside each package.
 
 The music in the screenshots is *Wake up, heroic figure* by Komiku, from the album *It's Time For Adventure! Vol 4*, in the public domain (CC0), from the Internet Archive.
 

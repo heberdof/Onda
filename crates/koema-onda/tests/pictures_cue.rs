@@ -128,6 +128,7 @@ fn the_songs_of_a_sheet_are_drawn_in_the_fila_like_any_other_tracks() {
     pump(&context, 500);
     // opened the way a person does: the folder, and the sheet takes the place of the big file
     ui.open_paths(&[work.path().join("Maré Mansa.cue")], false);
+    wait_opened(&ui);
     wait(&context, 30, "the songs are read", || {
         pump(&context, 100);
         let tracks = ui.player.tracks();
@@ -172,6 +173,7 @@ fn the_songs_of_a_sheet_are_drawn_in_the_fila_like_any_other_tracks() {
 
     // the broken sheet: one sentence, and nothing more in the Fila
     ui.open_paths(&[work.path().join("Sem Som.cue")], false);
+    wait_opened(&ui);
     pump(&context, 600);
     let said = ui.fila.notice_text();
     assert!(said.contains("Sem Som.cue"), "{said}");

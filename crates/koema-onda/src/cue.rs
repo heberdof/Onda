@@ -90,8 +90,11 @@ pub struct Sheet {
     pub songs: Vec<Song>,
 }
 
-/// The text of the bytes: UTF-8 when they are, else Latin-1 (a byte of the unused range 0x80 to 0x9F
-/// shows as the replacement character). A byte-order mark is dropped.
+/// What Windows writes with the bytes 0x80 to 0x9F, which Latin-1 leaves without a letter (five are of nobody).
+const WINDOWS: &str = "€\u{fffd}‚ƒ„…†‡ˆ‰Š‹Œ\u{fffd}Ž\u{fffd}\u{fffd}‘’“”•–—˜™š›œ\u{fffd}žŸ";
+
+/// The text of the bytes: UTF-8 when they are, else Latin-1 with the letters Windows adds to it (what is no
+/// letter shows as the replacement character). A byte-order mark is dropped.
 pub fn text_of(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
@@ -99,7 +102,7 @@ pub fn text_of(bytes: &[u8]) -> String {
         Err(_) => bytes
             .iter()
             .map(|&byte| match byte {
-                0x80..=0x9F => char::REPLACEMENT_CHARACTER,
+                0x80..=0x9F => WINDOWS.chars().nth(usize::from(byte - 0x80)).unwrap_or_default(),
                 _ => char::from(byte),
             })
             .collect(),
@@ -373,6 +376,8 @@ pub const MAX_SHEET: u64 = 1024 * 1024;
 pub struct Opened {
     pub tracks: Vec<Track>,
     pub files: Vec<PathBuf>,
+    /// The songs as the sheet has them, one for each track.
+    pub songs: Vec<Song>,
 }
 
 /// Reads the sheet at `path` and makes a track of each song. The sound files are looked for in the
@@ -413,7 +418,11 @@ pub fn open(path: &Path) -> Result<Opened, Problem> {
         track.cue = Some(song.span);
         tracks.push(track);
     }
-    Ok(Opened { tracks, files })
+    Ok(Opened {
+        tracks,
+        files,
+        songs: sheet.songs,
+    })
 }
 
 #[cfg(test)]

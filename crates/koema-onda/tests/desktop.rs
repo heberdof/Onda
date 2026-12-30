@@ -2,6 +2,8 @@
 
 use std::process::Command;
 
+use gtk4::gio;
+
 const ENTRY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data/org.koema.Onda.desktop");
 
 fn key(name: &str) -> String {
@@ -65,4 +67,18 @@ fn the_kinds_the_bus_names_are_the_kinds_of_the_desktop_entry() {
         bus, entry,
         "SupportedMimeTypes and MimeType are the same list, in the same order"
     );
+}
+
+/// A file manager offers Onda for a list of songs by the kind the system gives it from its name: each name Onda reads as
+/// a list has one of the entry's.
+#[test]
+fn the_lists_onda_reads_are_kinds_of_the_desktop_entry() {
+    let entry = key("MimeType");
+    for ending in koema_onda::scan::LIST {
+        let (kind, _) = gio::content_type_guess(Some(format!("list.{ending}")), None::<&[u8]>);
+        assert!(
+            entry.split(';').any(|one| one == kind),
+            "a .{ending} is {kind}, which the entry does not say"
+        );
+    }
 }

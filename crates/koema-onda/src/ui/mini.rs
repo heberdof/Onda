@@ -284,8 +284,9 @@ impl Mini {
             self.window.remove_css_class("mini-video");
         }
         let cover = track.and_then(|t| t.cover.as_ref());
-        self.cover.set_filename(cover);
-        self.placeholder.set_visible(cover.is_none());
+        let shown = cover.and_then(|path| super::large_cover(path));
+        self.cover.set_paintable(shown.as_ref());
+        self.placeholder.set_visible(shown.is_none());
         if cover != self.cover_seen.borrow().as_ref() {
             self.aurora
                 .set_colours(cover.and_then(|path| aurora::colours_of(path)));

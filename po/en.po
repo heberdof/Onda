@@ -96,6 +96,24 @@ msgstr "Fold or open the side bar"
 msgid "Abrir pasta"
 msgstr "Open folder"
 
+msgid "não está neste computador"
+msgstr "not on this computer"
+
+msgid "A lista {} não foi lida até o fim."
+msgstr "The list {} was not read to its end."
+
+msgid "{} listas não foram lidas até o fim."
+msgstr "{} lists were not read to their end."
+
+msgid "A lista {} não foi lida até o fim: o Onda lê até {} músicas de listas por vez."
+msgstr "The list {} was not read to its end: Onda reads up to {} songs from lists at a time."
+
+msgid "{} listas não foram lidas até o fim: o Onda lê até {} músicas de listas por vez."
+msgstr "{} lists were not read to their end: Onda reads up to {} songs from lists at a time."
+
+msgid "não tem nenhuma música"
+msgstr "it has no songs"
+
 msgid "Abrir arquivos"
 msgstr "Open files"
 
@@ -281,7 +299,7 @@ msgstr[0] "{} item is not on this computer and was left out."
 msgstr[1] "{} items are not on this computer and were left out."
 
 msgid "Fila vazia."
-msgstr "Empty queue."
+msgstr "Empty Queue."
 
 msgid "Fila, {}."
 msgstr "Queue, {}."
@@ -364,20 +382,20 @@ msgstr "the device did not say what it takes"
 msgid "Faixas que o aparelho não aceita"
 msgstr "Tracks the device does not take"
 
-msgid "A primeira tem"
-msgstr "The first one has"
+msgid "Esta tem"
+msgstr "This one has"
 
 msgid "O aparelho aceita"
 msgstr "The device takes"
 
-msgid "No modo exclusivo o Onda não converte nada sozinho. As faixas estão marcadas na Fila; a primeira é esta:"
-msgstr "In the exclusive mode Onda converts nothing by itself. The tracks are marked in the Fila; the first one is this:"
+msgid "No modo exclusivo o Onda não converte nada sozinho. As faixas estão marcadas na Fila; a da vez é esta:"
+msgstr "In the exclusive mode Onda converts nothing by itself. The tracks are marked in the Queue; this is the one up now:"
 
 msgid "Pelo modo compartilhado, o sinal do modo exclusivo apaga em cada uma delas e o som passa pela mistura do sistema."
 msgstr "Through the shared mode, the signal of the exclusive mode goes out on each of them and the sound goes through the system's mixing."
 
 msgid "Esta resposta vale só para esta Fila."
-msgstr "This answer holds only for this Fila."
+msgstr "This answer holds only for this Queue."
 
 msgid "Pular estas"
 msgstr "Skip these"
@@ -395,8 +413,8 @@ msgstr[1] "{} channels"
 
 msgid "O aparelho não aceita {} faixa desta Fila no modo exclusivo"
 msgid_plural "O aparelho não aceita {} faixas desta Fila no modo exclusivo"
-msgstr[0] "The device does not take {} track of this Fila in the exclusive mode"
-msgstr[1] "The device does not take {} tracks of this Fila in the exclusive mode"
+msgstr[0] "The device does not take {} track of this Queue in the exclusive mode"
+msgstr[1] "The device does not take {} tracks of this Queue in the exclusive mode"
 
 msgid "Aleatório: desligado"
 msgstr "Shuffle: off"
@@ -487,3 +505,175 @@ msgstr "it is not a regular file"
 
 msgid "a folha põe esta música depois do fim do arquivo de som"
 msgstr "the sheet puts this song after the end of the sound file"
+
+msgid "Ainda abrindo o que você pediu…"
+msgstr "Still opening what you asked for…"
+
+msgid "O que você pediu demorou a abrir e entrou no fim da Fila, sem tocar."
+msgstr "What you asked for took a long time to open and went to the end of the Queue, without playing."
+
+msgid "Biblioteca"
+msgstr "Library"
+
+msgid "Biblioteca, {}."
+msgstr "Library, {}."
+
+msgid "Biblioteca vazia."
+msgstr "Library empty."
+
+msgid "Ordenar: {}"
+msgstr "Sort: {}"
+
+msgid "título"
+msgstr "title"
+
+msgid "artista"
+msgstr "artist"
+
+msgid "álbum"
+msgstr "album"
+
+msgid "adicionadas há pouco"
+msgstr "recently added"
+
+msgid "Adicionar à Fila"
+msgstr "Add to the Queue"
+
+msgid "A Fila foi trocada."
+msgstr "The Queue was replaced."
+
+msgid "Desfazer"
+msgstr "Undo"
+
+msgid "{} entrou no fim da Fila."
+msgstr "{} was added to the end of the Queue."
+
+msgid "Procurando suas músicas…"
+msgstr "Looking for your music…"
+
+msgid "Procura terminada: {}."
+msgstr "Search finished: {}."
+
+msgid "indisponível"
+msgstr "unavailable"
+
+msgid "O arquivo não está ao alcance agora. Se está num disco, conecte-o."
+msgstr "The file is out of reach right now. If it is on a disk, connect it."
+
+msgid "Sua biblioteca está vazia"
+msgstr "Your library is empty"
+
+msgid "O Onda não achou músicas nas pastas da biblioteca. Adicione outra pasta em Configurações, ou abra um arquivo."
+msgstr "Onda found no music in the library's folders. Add another folder in Settings, or open a file."
+
+msgid "O Onda não leu “{}”"
+msgstr "Onda did not read “{}”"
+
+msgid "O sistema diz que a sua pasta de músicas é a sua pasta pessoal inteira, e o Onda não lê tudo o que é seu. Abra suas músicas pelos botões abaixo."
+msgstr "The system says that your music folder is your whole home folder, and Onda does not read everything you have. Open your music with the buttons below."
+
+msgid "A biblioteca é de um Onda mais novo"
+msgstr "The library is from a newer Onda"
+
+msgid "Para usá-la, atualize o Onda. Nada nela foi mudado, e abrir arquivos continua funcionando."
+msgstr "To use it, update Onda. Nothing in it was changed, and opening files still works."
+
+msgid "A biblioteca estava danificada"
+msgstr "The library was damaged"
+
+msgid "O Onda a guardou à parte e monta outra quando você tentar de novo ou abrir o Onda outra vez. Suas músicas não foram alteradas."
+msgstr "Onda set it aside and builds a new one when you try again or open Onda again. Your music was not changed."
+
+msgid "A biblioteca não abriu"
+msgstr "The library did not open"
+
+msgid "Outro programa pode estar usando o arquivo, ou o disco está cheio. Abrir arquivos continua funcionando."
+msgstr "Another program may be using the file, or the disk is full. Opening files still works."
+
+msgid "Tentar de novo"
+msgstr "Try again"
+
+msgid "A biblioteca parou de ser atualizada. O disco pode estar cheio."
+msgstr "The library is no longer being updated. The disk may be full."
+
+msgid "Álbuns"
+msgstr "Albums"
+
+msgid "Faixas"
+msgstr "Tracks"
+
+msgid "Nenhum álbum"
+msgstr "No albums"
+
+msgid "As músicas sem nome de álbum ficam em Faixas."
+msgstr "The songs with no album name are in Tracks."
+
+msgid "Vários artistas"
+msgstr "Various artists"
+
+msgid "{} álbum"
+msgid_plural "{} álbuns"
+msgstr[0] "{} album"
+msgstr[1] "{} albums"
+
+msgid "O Onda procura músicas e vídeos nestas pastas. Ele só lê os arquivos: não muda nem apaga nenhum."
+msgstr "Onda looks for music and videos in these folders. It only reads the files: it never changes or deletes any."
+
+msgid "{} arquivo"
+msgid_plural "{} arquivos"
+msgstr[0] "{} file"
+msgstr[1] "{} files"
+
+msgid "Não encontrada agora. Se está num disco, conecte-o."
+msgstr "Not found now. If it is on a disk, connect it."
+
+msgid "O Onda não conseguiu ler esta pasta."
+msgstr "Onda could not read this folder."
+
+msgid "O disco desta pasta não respondeu."
+msgstr "The disk of this folder did not answer."
+
+msgid "O Onda não lê a pasta pessoal inteira. Escolha uma pasta dentro dela."
+msgstr "Onda does not read the whole home folder. Choose a folder inside it."
+
+msgid "Retirar"
+msgstr "Remove"
+
+msgid "Retirar “{}” da biblioteca"
+msgstr "Remove “{}” from the library"
+
+msgid "Adicionar pasta…"
+msgstr "Add folder…"
+
+msgid "Adicionar pasta"
+msgstr "Add folder"
+
+msgid "“{}” entrou na biblioteca."
+msgstr "“{}” was added to the library."
+
+msgid "“{}” saiu da biblioteca. Nenhum arquivo foi apagado."
+msgstr "“{}” was removed from the library. No file was deleted."
+
+msgid "“{}” já é lida com a pasta “{}”."
+msgstr "“{}” is already read with the folder “{}”."
+
+msgid "“{}” saiu da lista, mas continua sendo lida com a pasta “{}”."
+msgstr "“{}” left the list, but is still read with the folder “{}”."
+
+msgid "Nenhuma pasta. Adicione uma para o Onda encontrar suas músicas."
+msgstr "No folder. Add one for Onda to find your music."
+
+msgid "A caixa de escolher pastas não abriu."
+msgstr "The folder chooser did not open."
+
+msgid "Nenhuma pasta é lida agora. Adicione uma em Configurações."
+msgstr "No folder is read now. Add one in Settings."
+
+msgid "O Onda não entendeu a lista de pastas no arquivo {}. Suas músicas continuam na biblioteca. Corrija o arquivo e abra o Onda de novo."
+msgstr "Onda did not understand the list of folders in the file {}. Your songs stay in the library. Fix the file and open Onda again."
+
+msgid "O Onda não entendeu uma parte da lista de pastas no arquivo {}. As outras pastas são lidas. Até o arquivo ser corrigido, nenhuma música sai da biblioteca. Corrija o arquivo e abra o Onda de novo."
+msgstr "Onda did not understand part of the list of folders in the file {}. The other folders are read. Until the file is fixed, no song leaves the library. Fix the file and open Onda again."
+
+msgid "O Onda não conseguiu ler o arquivo {}. Ele pode estar em um disco desconectado. Suas músicas continuam na biblioteca. Quando o arquivo estiver disponível, abra o Onda de novo."
+msgstr "Onda could not read the file {}. It may be on a disk that is not connected. Your songs stay in the library. When the file is available, open Onda again."

@@ -7,9 +7,10 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use gstreamer_audio as gst_audio;
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// Codecs that lose nothing.
 const LOSSLESS: [&str; 5] = [
@@ -52,6 +53,8 @@ impl Decoder {
         }
         init().map_err(|e| e.to_string())?;
         let pipeline = Stopping(gst::Pipeline::new());
+        let asked = Arc::new(Mutex::new(path.to_string_lossy().into_owned()));
+        let opening = tell_whole(pipeline.upcast_ref(), asked);
         let src = gst::ElementFactory::make("filesrc")
             .property("location", path.to_string_lossy().as_ref())
             .build()
@@ -87,8 +90,8 @@ impl Decoder {
             }
         });
 
-        pipeline
-            .set_state(gst::State::Paused)
+        opening
+            .open(pipeline.upcast_ref(), gst::State::Paused)
             .map_err(|_| bus_error(&pipeline, "cannot start"))?;
         // A file that is not sound raises an error on the bus and never prerolls: look at both.
         let started = std::time::Instant::now();
@@ -285,13 +288,159 @@ pub fn init() -> Result<(), glib::Error> {
     Ok(())
 }
 
+/// How long the thread of a reader waits for the two that let it begin. They take some microseconds of work, on a
+/// processor that others may hold meanwhile: this is only for one that never comes.
+const GUARD: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What an opening still has to do before its readers work.
+struct Unready {
+    /// `set_state` did not return yet to who opens the file. So it is before [`Opening::open`] too: when the first
+    /// file is opened by another way, it starts late, and is seen, where it would lose what the file has wrong without a word.
+    opening: bool,
+    /// The `decodebin`s still connecting a reader to the file, by address.
+    connecting: Vec<usize>,
+}
+
+impl Default for Unready {
+    fn default() -> Self {
+        Self {
+            opening: true,
+            connecting: Vec::new(),
+        }
+    }
+}
+
+/// How a pipeline that `tell_whole` prepared is opened.
+#[derive(Clone, Default)]
+pub struct Opening {
+    /// The file or its address, as the program asked for it.
+    asked: Arc<Mutex<String>>,
+    refused: Arc<AtomicBool>,
+    unready: Arc<(Mutex<Unready>, Condvar)>,
+}
+
+impl Opening {
+    /// Whether the file pointed at another, which was not opened.
+    pub fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Opens the file: `set_state`, from nothing. What the file has wrong is told only after it returns: told before,
+    /// it may lock this thread and the reader's for good.
+    pub fn open(
+        &self,
+        pipeline: &gst::Element,
+        state: gst::State,
+    ) -> Result<gst::StateChangeSuccess, gst::StateChangeError> {
+        self.change(|unready| unready.opening = true);
+        let answer = pipeline.set_state(state);
+        self.change(|unready| unready.opening = false);
+        answer
+    }
+
+    fn change(&self, what: impl FnOnce(&mut Unready)) {
+        what(&mut self.unready.0.lock().unwrap_or_else(|error| error.into_inner()));
+        self.unready.1.notify_all();
+    }
+
+    /// Holds the thread of a reader, which is this one, until the file is open and it is connected.
+    fn wait(&self, bin: Option<usize>) {
+        let unready = self.unready.0.lock().unwrap_or_else(|error| error.into_inner());
+        let (unready, waited) = self
+            .unready
+            .1
+            .wait_timeout_while(unready, GUARD, |unready| {
+                unready.opening || bin.is_some_and(|bin| unready.connecting.contains(&bin))
+            })
+            .unwrap_or_else(|error| error.into_inner());
+        if waited.timed_out() {
+            let what = if unready.opening { "opened" } else { "connected" };
+            drop(unready);
+            let file = self.asked.lock().map(|asked| asked.clone()).unwrap_or_default();
+            // (GStreamer calls this: with nobody to read the line, `eprintln!` would end the program)
+            let _ = writeln!(
+                std::io::stderr(),
+                "onda: a file is read before it is {what}, after {GUARD:?}: {file}"
+            );
+        }
+    }
+}
+
+/// Has what a file has wrong told whole, by a `pipeline` that opens it with `decodebin`, which keeps no error of a
+/// reader it is still connecting: nothing more would ever be told. So the thread of each reader waits, when it begins,
+/// until it is connected and the file is open. The one that finds out what the file is connects the reader itself, and
+/// waits only for the file to be open. It is called before `decodebin` is in the pipeline.
+///
+/// (This takes the one handler that the bus of the pipeline has: another one set later undoes it, and says nothing.)
+fn tell_whole(pipeline: &gst::Element, asked: Arc<Mutex<String>>) -> Opening {
+    let opening = Opening {
+        asked,
+        ..Opening::default()
+    };
+    let connecting = opening.clone();
+    pipeline.connect("deep-element-added", false, move |args| {
+        let bin = args[1].get::<gst::Object>().ok()?.as_ptr() as usize;
+        let element = args[2].get::<gst::Element>().ok()?;
+        if element.factory()?.name() == "typefind" {
+            connecting.change(|unready| unready.connecting.push(bin));
+            let connecting = connecting.clone();
+            // (after `decodebin`, which connects the reader when it hears this)
+            element.connect("have-type", true, move |_| {
+                connecting.change(|unready| unready.connecting.retain(|other| *other != bin));
+                None
+            });
+        }
+        None
+    });
+    let hears = opening.clone();
+    if let Some(bus) = pipeline.bus() {
+        bus.set_sync_handler(move |_, message| {
+            match message.view() {
+                gst::MessageView::Element(element)
+                    if element.structure().is_some_and(|said| said.name() == "redirect") =>
+                {
+                    hears.refused.store(true, Ordering::Relaxed);
+                    stop_reading(message);
+                }
+                // told in the new thread, before it works. That of a device is waited for by `set_state` itself
+                gst::MessageView::StreamStatus(status) => {
+                    let (what, owner) = status.get();
+                    let factory = owner.factory().filter(|_| what == gst::StreamStatusType::Enter);
+                    if let Some(factory) = factory {
+                        if factory.name() == "typefind" {
+                            hears.wait(None);
+                        } else if factory.has_type(gst::ElementFactoryType::DECODABLE) {
+                            hears.wait(owner.parent().map(|bin| bin.as_ptr() as usize));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            gst::BusSyncReply::Pass
+        });
+    }
+    opening
+}
+
+/// A film whose sound is not in its file is read no further, and that is its error. (It is told in the reader's own
+/// thread, before it goes on.)
+fn stop_reading(message: &gst::Message) {
+    let Some(reader) = message.src().and_then(|src| src.downcast_ref::<gst::Element>()) else {
+        return;
+    };
+    if let Some(pad) = reader.static_pad("sink") {
+        let _ = pad.pause_task();
+    }
+    gst::element_error!(reader, gst::StreamError::Demux, ("the sound is not in this file"));
+}
+
 /// Makes a `playbin` open only the file that was `asked` for. A film may hold the address of another in the place
 /// of its own sound, and `playbin` goes on to it by itself, whatever it is: another song, a pipe that nobody
-/// writes to (which stops the program for good). Its source loses the file before it opens it. Says whether that
-/// happened.
-pub fn open_only(playbin: &gst::Element, asked: Arc<Mutex<String>>) -> Arc<AtomicBool> {
-    let refused = Arc::new(AtomicBool::new(false));
-    let told = refused.clone();
+/// writes to (which stops the program for good). Its source loses the file before it opens it. What the file has wrong is
+/// told as `tell_whole` says.
+pub fn open_only(playbin: &gst::Element, asked: Arc<Mutex<String>>) -> Opening {
+    let opening = tell_whole(playbin, asked.clone());
+    let told = opening.refused.clone();
     playbin.connect("source-setup", false, move |args| {
         let source = args[1].get::<gst::Element>().ok()?;
         // the file, and not its address, which has more than one spelling
@@ -318,7 +467,7 @@ pub fn open_only(playbin: &gst::Element, asked: Arc<Mutex<String>>) -> Arc<Atomi
         }
         None
     });
-    refused
+    opening
 }
 
 /// Keeps the first sound of a file from being lost inside `bin`, a `decodebin` or a `playbin`.
@@ -460,7 +609,7 @@ pub(crate) fn wavpack_hybrid(header: &[u8; 32]) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::wavpack_hybrid;
+    use super::*;
 
     #[test]
     fn the_hybrid_bit_of_a_block_header() {
@@ -472,5 +621,89 @@ mod tests {
         assert_eq!(wavpack_hybrid(&h), Some(true));
         h[24] = 0xF7; // every other flag set, hybrid clear
         assert_eq!(wavpack_hybrid(&h), Some(false));
+    }
+
+    #[test]
+    fn a_reader_waits_until_the_file_is_open_and_it_is_connected() {
+        let opening = Opening::default();
+        opening.change(|unready| {
+            unready.opening = true;
+            unready.connecting.extend([1, 2]);
+        });
+        let begun = Arc::new(AtomicBool::new(false));
+        let (its, tells) = (opening.clone(), begun.clone());
+        let reader = std::thread::spawn(move || {
+            its.wait(Some(1));
+            tells.store(true, Ordering::Relaxed);
+        });
+        let still_waits = || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            !begun.load(Ordering::Relaxed)
+        };
+        assert!(still_waits());
+        opening.change(|unready| unready.connecting.retain(|bin| *bin != 1));
+        assert!(still_waits(), "it is connected, and the file is not open");
+        opening.change(|unready| {
+            unready.opening = false;
+            unready.connecting.push(1);
+        });
+        assert!(still_waits(), "the file is open, and it is not connected");
+        // another one still connecting is not waited for
+        opening.change(|unready| unready.connecting.retain(|bin| *bin != 1));
+        reader.join().unwrap();
+        assert!(begun.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_file_is_open_when_set_state_returns_and_not_before() {
+        gst::init().unwrap();
+        let (opening, pipeline) = (Opening::default(), gst::Pipeline::new());
+        let during = Arc::new(Mutex::new(Vec::new()));
+        let (its, tells) = (opening.clone(), during.clone());
+        pipeline.bus().unwrap().set_sync_handler(move |_, _| {
+            tells.lock().unwrap().push(its.unready.0.lock().unwrap().opening);
+            gst::BusSyncReply::Drop
+        });
+        opening.open(pipeline.upcast_ref(), gst::State::Ready).unwrap();
+        assert_eq!(*during.lock().unwrap(), [true]);
+        assert!(!opening.unready.0.lock().unwrap().opening);
+        pipeline.set_state(gst::State::Null).unwrap();
+    }
+
+    /// What is wrong with a file that is nothing, found by the thread that looks at what it is, is told only once the
+    /// file is open.
+    #[test]
+    fn a_file_that_is_nothing_is_told_of_after_it_is_open() {
+        init().unwrap();
+        for bytes in ["", "words, and no sound"] {
+            let file =
+                std::env::temp_dir().join(format!("onda-nothing-{}-{}", std::process::id(), bytes.len()));
+            std::fs::write(&file, bytes).unwrap();
+            let uri = glib::filename_to_uri(&file, None).unwrap();
+            let playbin = gst::ElementFactory::make("playbin")
+                .property("uri", &uri)
+                .property(
+                    "audio-sink",
+                    gst::ElementFactory::make("fakesink").build().unwrap(),
+                )
+                .property(
+                    "video-sink",
+                    gst::ElementFactory::make("fakesink").build().unwrap(),
+                )
+                .build()
+                .unwrap();
+            let opening = open_only(&playbin, Arc::new(Mutex::new(uri.to_string())));
+            let bus = playbin.bus().unwrap();
+            // as in a computer that is slow to come back from it
+            let _ = playbin.set_state(gst::State::Paused);
+            let error = |wait| {
+                bus.timed_pop_filtered(gst::ClockTime::from_mseconds(wait), &[gst::MessageType::Error])
+            };
+            assert!(error(500).is_none(), "{bytes:?}: told before the file is open");
+            opening.change(|unready| unready.opening = false);
+            assert!(error(2000).is_some(), "{bytes:?}: told once it is open");
+            playbin.set_state(gst::State::Null).unwrap();
+            std::fs::remove_file(&file).unwrap();
+        }
     }
 }

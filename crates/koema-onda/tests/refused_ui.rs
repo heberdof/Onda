@@ -140,7 +140,7 @@ fn the_question_the_marks_the_answers_the_names_and_larger_text() {
     for expected in [
         "O aparelho não aceita 2 faixas desta Fila no modo exclusivo",
         "Varanda Azul · Nuvem de Prata",
-        "A primeira tem",
+        "Esta tem",
         "32 bits · 384 kHz · 2 canais",
         "O aparelho aceita",
         "até 24 bits · 192 kHz · 2 canais",
@@ -161,15 +161,10 @@ fn the_question_the_marks_the_answers_the_names_and_larger_text() {
         "and nothing more reached the device"
     );
     // the marks in the Fila, with the reasons
-    let rows: Vec<gtk::Widget> = {
-        let mut all = Vec::new();
-        walk(s.ui.window.upcast_ref(), &mut all);
-        all.into_iter()
-            .filter(|w| {
-                w.is::<gtk::ListBoxRow>() && w.first_child().is_some_and(|c| c.has_css_class("faixa"))
-            })
-            .collect()
-    };
+    let rows: Vec<gtk::Widget> = fila_lines(&s.ui.window)
+        .iter()
+        .map(|line| line.parent().unwrap())
+        .collect();
     let reason = "Não toca no modo exclusivo: o arquivo é de 384 kHz e o aparelho aceita até 192 kHz";
     assert!(rows.len() >= 7);
     assert!(
@@ -280,7 +275,7 @@ fn the_question_the_marks_the_answers_the_names_and_larger_text() {
     }
 
     // ---- the names in English and in Spanish ----
-    for lang in ["en", "es"] {
+    for (lang, scale) in [("en", 1.0), ("es", 1.0), ("en", 1.5), ("es", 1.5)] {
         unsafe { std::env::set_var("LANGUAGE", lang) };
         koema_onda::i18n::init(locale.path());
         let words = catalogue(lang);
@@ -290,9 +285,15 @@ fn the_question_the_marks_the_answers_the_names_and_larger_text() {
                 .unwrap_or_else(|| panic!("{lang}: {word:?}"))
                 .clone()
         };
-        let s = scene(&app, &look(1.0), (1280, 800));
+        let s = scene(&app, &look(scale), (1280, 800));
         s.ask();
         let asking = s.ui.asking().expect("the question");
+        // a screen of 1366 by 768, less a panel
+        let (width, height) = (asking.window.width(), asking.window.height());
+        assert!(
+            width <= 1366 && height <= 768 - 48,
+            "{lang}, {scale}: {width}x{height}"
+        );
         assert!(has_label(
             &asking.window,
             &say("Pergunta: o que fazer com as faixas que o aparelho não aceita")
@@ -304,7 +305,7 @@ fn the_question_the_marks_the_answers_the_names_and_larger_text() {
         for word in [
             "O aparelho não aceita {} faixas desta Fila no modo exclusivo",
             "Esta resposta vale só para esta Fila.",
-            "A primeira tem",
+            "Esta tem",
         ] {
             let said = say(word).replace("{}", "2");
             assert!(labels.contains(&said), "{lang}: {said:?} in {labels:#?}");

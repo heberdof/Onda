@@ -22,3 +22,7 @@ O que a barra de controles mostra sobre o caminho do som. "Bit a bit": arquivo s
 **Fila**:
 A lista do que o Onda vai tocar, na ordem.
 _Avoid_: lista de reprodução (é a Playlist, guardada), playlist atual
+
+**Biblioteca**:
+As músicas que o Onda acha nas pastas da pessoa, e o que ele guarda delas (título, artista, álbum, duração, quando chegou). O Onda nunca muda os arquivos. A música de um disco desligado continua nela, como indisponível; a de um arquivo apagado sai. Um arquivo aberto de fora das pastas toca e não entra nela.
+_Avoid_: coleção, acervo, catálogo

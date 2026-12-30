@@ -12,7 +12,7 @@ use koema_onda::{
     look::Look,
     ui::{APP_ID, MINI_APP_ID, Ui, set_wayland_app_id},
 };
-use widgets::{pictures_dir, player_with_songs};
+use widgets::{all_widgets, pictures_dir, player_with_songs};
 
 /// The pixels of a widget as the toolkit draws them: BGRA, premultiplied, row after row.
 fn pixels(widget: &gtk::Widget, context: &glib::MainContext) -> (Vec<u8>, usize, usize) {
@@ -104,6 +104,12 @@ fn the_button_of_the_small_window_has_its_own_icon_in_the_theme_colour_and_the_w
             gtk::IconTheme::for_display(&display).has_icon("org.koema.Onda.MiniPlayer-symbolic"),
             "the theme finds the icon the program ships"
         );
+        let page = "org.koema.Onda.Biblioteca-symbolic";
+        assert!(gtk::IconTheme::for_display(&display).has_icon(page));
+        assert!(all_widgets(&ui.window).into_iter().any(|widget| {
+            let image = widget.downcast::<gtk::Image>().ok();
+            image.is_some_and(|image| image.icon_name().as_deref() == Some(page))
+        }));
         ui.bar.mini.set_sensitive(true);
         pump(&context, 300);
         let wanted = ui.bar.mini.color();

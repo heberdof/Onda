@@ -9,7 +9,7 @@ use gtk4 as gtk;
 
 use crate::{
     config::{Playback, Settings},
-    device_bus, i18n,
+    device_bus, folders, i18n,
     mpris::{self, Hooks},
     player::Player,
     ui::{APP_ID, Ui, current_look},
@@ -92,6 +92,22 @@ fn build(app: &gtk::Application) -> Ui {
     // the volume control of the device is looked for, in the card's mixer, only once the volume warning was answered
     player.set_volume_finder(onda_exclusivo::mixer::find);
     let ui = Ui::new(app, &player, &current_look());
+    // asked for before the library, whose first reading may hold the file for long
+    let keeper = ui.keep_fila(&glib::user_data_dir());
+    ui.biblioteca.set_settings_home(&glib::user_config_dir());
+    ui.biblioteca
+        .follow(glib::user_special_dir(glib::UserDirectory::Music), || {
+            folders::follow(
+                &glib::user_data_dir(),
+                &glib::home_dir(),
+                &glib::user_config_dir(),
+            )
+        });
+    let biblioteca = ui.biblioteca.clone();
+    app.connect_shutdown(move |_| {
+        keeper.close();
+        biblioteca.close();
+    });
     // only for the tests of the whole program (feature `test-hooks`): what a person would click, clicked
     // at the start
     #[cfg(feature = "test-hooks")]

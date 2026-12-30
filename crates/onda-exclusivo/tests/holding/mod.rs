@@ -7,8 +7,11 @@
 //! It can also run by itself and say what it holds in steps ([`Holding::run_in_steps`]): it then
 //! notices running dry, and lets old sound out when it does.
 //!
-//! What it does not imitate: the latency after the buffer, a device that cannot pause, and the time a
-//! real one takes to close and to open.
+//! And it can be pulled out as a real converter was seen to be ([`Holding::pull`]): before it is gone it
+//! says that it ran dry, lets itself be made ready again and takes a whole buffer, over and over.
+//!
+//! What it does not imitate: the latency after the buffer, and the time a real one takes to close and to
+//! open.
 #![allow(dead_code)]
 
 use onda_exclusivo::*;
@@ -36,6 +39,12 @@ struct State {
     gone: bool,
     /// Gone, it says that it ran dry when asked what it holds, as an unplugged card may.
     says_dry: bool,
+    /// Its cable was pulled, and it is not gone yet: how many times it still takes a whole buffer.
+    pulled: Option<usize>,
+    /// Once its cable was pulled, starting it fails.
+    start_fails: bool,
+    /// It goes on playing what it holds when it is told to pause.
+    cannot_pause: bool,
     /// The thread that feeds it dies the next time it looks at the device.
     dies: bool,
     /// What it accepts, when it is not the usual.
@@ -51,6 +60,7 @@ struct State {
     recovering: bool,
     /// Frames written over all openings.
     written: usize,
+    discarded: usize,
     /// Once this many frames are written, the next question of what it holds waits.
     hold_at: Option<usize>,
     holding: bool,
@@ -60,7 +70,16 @@ struct State {
 /// more than the time between two looks of the player at the end of a track.
 const TICK: usize = 20;
 
+/// What a pulled device says it played of each buffer it takes, in milliseconds, though it played none:
+/// what it had already handed to the cable.
+const CLAIMED: usize = 20;
+
 impl State {
+    fn drop_all(&mut self) {
+        self.held.clear();
+        (self.running, self.recovering) = (false, true);
+    }
+
     fn step_frames(&self) -> usize {
         self.rate * self.step / 1000
     }
@@ -120,8 +139,32 @@ impl Holding {
     }
 
     pub fn unplug(&self, on: bool) {
-        self.0.0.lock().unwrap().gone = on;
-        self.0.0.lock().unwrap().says_dry = false;
+        let mut state = self.0.0.lock().unwrap();
+        (state.gone, state.says_dry, state.pulled) = (on, false, None);
+    }
+
+    /// The cable is pulled: nothing it holds is heard any more and it says that it ran dry. Then, still
+    /// not gone, it takes `refills` whole buffers, drops each when it is to start playing it (dry again),
+    /// and is gone in the middle of the next. Nobody hears any of it.
+    pub fn pull(&self, refills: usize) {
+        let mut state = self.0.0.lock().unwrap();
+        state.pulled = Some(refills);
+        state.drop_all();
+    }
+
+    pub fn start_fails_when_pulled(&self) {
+        self.0.0.lock().unwrap().start_fails = true;
+    }
+
+    pub fn cannot_pause(&self) {
+        self.0.0.lock().unwrap().cannot_pause = true;
+    }
+
+    /// It plays all it holds and runs dry, with nobody looking.
+    pub fn run_dry(&self) {
+        let state = &mut *self.0.0.lock().unwrap();
+        state.heard.append(&mut state.held);
+        state.drop_all();
     }
 
     pub fn accept(&self, caps: Capabilities) {
@@ -168,6 +211,11 @@ impl Holding {
 
     pub fn opened(&self) -> usize {
         self.0.0.lock().unwrap().opened
+    }
+
+    /// How many times what it held was thrown away.
+    pub fn discarded(&self) -> usize {
+        self.0.0.lock().unwrap().discarded
     }
 
     /// The frames written and not yet heard.
@@ -252,13 +300,22 @@ impl Sink for Stream {
         }
         let room = state.capacity * state.frame_bytes - state.held.len();
         let taken = room.min(frames.len());
+        let underrun = std::mem::take(&mut state.recovering);
         state.held.extend_from_slice(&frames[..taken]);
         // as the real one is set up: it starts when its buffer is full
         state.running |= taken == room;
         state.written += taken / state.frame_bytes;
+        match state.pulled {
+            Some(0) if state.held.len() > state.capacity * state.frame_bytes / 2 => state.gone = true,
+            Some(refills) if taken == room => {
+                state.pulled = Some(refills - 1);
+                state.drop_all();
+            }
+            _ => {}
+        }
         Ok(Written {
             frames: taken / state.frame_bytes,
-            underrun: std::mem::take(&mut state.recovering),
+            underrun,
         })
     }
 
@@ -280,7 +337,15 @@ impl Sink for Stream {
             return Err(DeviceError::new(DeviceErrorKind::Gone, "delay: no such device"));
         }
         state.tick();
-        let held = state.held.len() / state.frame_bytes;
+        let mut held = state.held.len() / state.frame_bytes;
+        if state.pulled.is_some() {
+            held = held.saturating_sub(state.rate * CLAIMED / 1000);
+            if state.running {
+                // it was started before its buffer was full: it answers once, then it is dry
+                state.drop_all();
+                return Ok(Some(held as u64));
+            }
+        }
         // what was played since the last step is not told yet
         let untold = state.played.checked_rem(state.step_frames()).unwrap_or(0);
         Ok(if state.recovering {
@@ -295,12 +360,21 @@ impl Sink for Stream {
     }
 
     fn pause(&mut self, on: bool) -> Result<(), DeviceError> {
-        self.state().paused = on;
+        let mut state = self.state();
+        if !state.cannot_pause {
+            state.paused = on;
+        } else if !on {
+            // made ready again, as one that ran dry in the pause is
+            state.recovering = false;
+        }
         Ok(())
     }
 
     fn start(&mut self) -> Result<bool, DeviceError> {
         let state = &mut *self.state();
+        if state.pulled.is_some() && state.start_fails {
+            return Err(DeviceError::new(DeviceErrorKind::Other, "start: broken pipe"));
+        }
         Ok(!state.recovering && !std::mem::replace(&mut state.running, !state.recovering))
     }
 
@@ -308,6 +382,10 @@ impl Sink for Stream {
         let state = &mut *self.state();
         if state.gone {
             return Err(DeviceError::new(DeviceErrorKind::Gone, "drain: no such device"));
+        }
+        if state.pulled.is_some() {
+            // dry: it says that all of it was played
+            return Ok(());
         }
         state.heard.append(&mut state.held);
         Ok(())
@@ -318,6 +396,7 @@ impl Sink for Stream {
         state.held.clear();
         (state.running, state.recovering) = (false, false);
         state.played = 0;
+        state.discarded += 1;
     }
 }
 

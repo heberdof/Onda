@@ -1,7 +1,7 @@
 //! The write loop: decode, agree the format, write to the device ourselves.
 
 use crate::decode::Decoder;
-use crate::device::{DeviceError, DeviceErrorKind, Output, Sink};
+use crate::device::{DeviceError, DeviceErrorKind, Output, Sink, Written};
 use crate::dsd::{DsdSource, Packer};
 use crate::format::{
     Agreement, DeviceFormat, FileFormat, Guarantee, Refusal, RefusalReason, asked_rate, convert, judge,
@@ -94,10 +94,9 @@ pub enum Event {
 pub enum EndReason {
     QueueDone,
     Stopped,
-    /// An error from the device, as a value: the caller can start again from this track.
+    /// An error from the device, as a value: the caller can start again from the last sound heard, which
+    /// is where [`Player::position`] stays.
     DeviceLost {
-        index: usize,
-        frame: u64,
         error: DeviceError,
     },
 }
@@ -261,6 +260,8 @@ impl Player {
                 sink_paused: false,
                 left: Vec::new(),
                 written: 0,
+                told: (Instant::now(), 0),
+                dry_at: None,
                 origin: (0, 0),
                 coming: VecDeque::new(),
             }
@@ -349,6 +350,11 @@ impl Player {
         drop(_paused);
         c.changed.notify_all();
         true
+    }
+
+    /// The track whose file the thread took last: the one that sounds, or one after it while that still sounds.
+    pub fn taken(&self) -> usize {
+        self.control.chosen.load(Ordering::SeqCst)
     }
 
     /// Stops now: what the device has not played is thrown away.
@@ -466,6 +472,14 @@ struct Run {
     left: Vec<u8>,
     /// Frames written to the device since the player started, over all openings.
     written: u64,
+    /// The most the device could still have to play at that moment, in frames: what it last said it held,
+    /// less the time since, and what was written since. Running dry does not clear it.
+    told: (Instant, u64),
+    /// The device stopped by itself (it says it ran dry) with this much `written`. A real one played all
+    /// it held; one that was unplugged says the same and played none, and until it is gone it may take
+    /// buffer after buffer. So nothing after the last sound followed counts as heard until it plays
+    /// again: see [`PLAYS_AGAIN`].
+    dry_at: Option<u64>,
     /// Where the count of the track that sounds begins: `written` then, and the frame of the track.
     origin: (u64, u64),
     /// What is said when the sound gets there.
@@ -491,6 +505,9 @@ struct Sounding {
 const LAST: Duration = Duration::from_millis(100);
 /// How often the place is looked at while nothing is left to write.
 const LOOK: Duration = Duration::from_millis(20);
+/// How much a device that said it ran dry has to play before it is believed again. An unplugged one can
+/// say it played what it had already handed to the cable, some tens of milliseconds.
+const PLAYS_AGAIN: Duration = Duration::from_millis(250);
 /// A device that plays nothing of what it holds for this long is not waited for.
 const STUCK: Duration = Duration::from_secs(10);
 
@@ -503,7 +520,7 @@ enum Gate {
 /// Why one track stopped being written.
 enum Stop {
     Stopped,
-    Lost { frame: u64, error: DeviceError },
+    Lost(DeviceError),
 }
 
 impl Run {
@@ -524,17 +541,43 @@ impl Run {
     }
 
     /// Follows the sound: the position, and what was to be said by now. Answers the frames the device
-    /// still holds. If it is gone, or says it ran dry (`None`), the position stays where it was last heard.
+    /// still holds. If it is gone, or says it ran dry (`None`) and has not played again since, the position
+    /// stays where it was last heard.
     fn follow(&mut self) -> Result<Option<u64>, DeviceError> {
         let held = self.sink.as_mut().map_or(Ok(Some(0)), |open| open.sink.delay())?;
         let Some(held) = held else {
             return Ok(None);
         };
         let heard = self.written.saturating_sub(held);
+        if let (Some(dry_at), Some(open)) = (self.dry_at, &self.sink) {
+            let rate = open.agreement.device.rate;
+            if heard < dry_at + frames_of(PLAYS_AGAIN.as_nanos() as u64, rate) {
+                return Ok(Some(held));
+            }
+            self.dry_at = None;
+        }
+        self.told = (Instant::now(), held);
         self.say_until(heard);
         let (from, frame) = self.origin;
         self.show_position(frame + heard.saturating_sub(from));
         Ok(Some(held))
+    }
+
+    /// The device took more. If it ran dry before it, what it held may not have been heard.
+    fn wrote(&mut self, w: Written) {
+        if w.underrun {
+            self.dry_at = Some(self.written);
+        }
+        self.told = (Instant::now(), self.unplayed() + w.frames as u64);
+        self.written += w.frames as u64;
+    }
+
+    /// The frames the device had no time to play yet, at the most.
+    fn unplayed(&self) -> u64 {
+        let Some(open) = &self.sink else { return 0 };
+        let (since, held) = self.told;
+        let time = frames_of(since.elapsed().as_nanos() as u64, open.agreement.device.rate);
+        held.saturating_sub(time)
     }
 
     fn say_until(&mut self, heard: u64) {
@@ -601,14 +644,8 @@ impl Run {
             {
                 match self.close_stream(index) {
                     Ok(true) => {}
-                    Ok(false) => return self.finish_early(index, Stop::Stopped),
-                    Err(error) => {
-                        return EndReason::DeviceLost {
-                            index,
-                            frame: 0,
-                            error,
-                        };
-                    }
+                    Ok(false) => return self.finish_early(Stop::Stopped),
+                    Err(error) => return EndReason::DeviceLost { error },
                 }
             }
             if self.sink.is_none() {
@@ -718,7 +755,7 @@ impl Run {
                         // on the way to a place sought: a stop or another seek is not kept waiting
                         Ok(Some(c)) if c.is_empty() => {
                             if self.stopped() {
-                                return self.finish_early(index, Stop::Stopped);
+                                return self.finish_early(Stop::Stopped);
                             }
                             continue;
                         }
@@ -753,7 +790,7 @@ impl Run {
                         Ok(true) => {}
                         // A seek came: the rest of this chunk belongs to the place left.
                         Ok(false) => continue,
-                        Err(stop) => return self.finish_early(index, stop),
+                        Err(stop) => return self.finish_early(stop),
                     }
                 }
                 pos += (head.len() / frame_bytes) as u64;
@@ -785,16 +822,12 @@ impl Run {
             self.tell(Event::TrackFinished { index }, None);
         }
         if self.stopped() {
-            return self.finish_early(self.tracks.len(), Stop::Stopped);
+            return self.finish_early(Stop::Stopped);
         }
         match self.close_stream(self.tracks.len()) {
             Ok(true) => EndReason::QueueDone,
-            Ok(false) => self.finish_early(self.tracks.len(), Stop::Stopped),
-            Err(error) => EndReason::DeviceLost {
-                index: self.tracks.len(),
-                frame: 0,
-                error,
-            },
+            Ok(false) => self.finish_early(Stop::Stopped),
+            Err(error) => EndReason::DeviceLost { error },
         }
     }
 
@@ -844,6 +877,12 @@ impl Run {
                 self.tracks.extend(tail);
                 true
             }
+            // handed before the first track was taken
+            Some((i, tail)) if i == index => {
+                self.tracks.truncate(index + 1);
+                self.tracks.extend(tail);
+                true
+            }
             _ => false,
         };
         self.control.chosen.store(index, Ordering::SeqCst);
@@ -883,6 +922,8 @@ impl Run {
         // nothing is held any more, and the count goes on from the place asked for
         self.say_until(self.written);
         self.origin = (self.written, frame);
+        self.told.1 = 0;
+        self.dry_at = None;
         Ok(())
     }
 
@@ -902,13 +943,13 @@ impl Run {
         }
     }
 
-    fn finish_early(&mut self, index: usize, stop: Stop) -> EndReason {
+    fn finish_early(&mut self, stop: Stop) -> EndReason {
         if let Some(mut open) = self.sink.take() {
             open.sink.discard();
         }
         match stop {
             Stop::Stopped => EndReason::Stopped,
-            Stop::Lost { frame, error } => EndReason::DeviceLost { index, frame, error },
+            Stop::Lost(error) => EndReason::DeviceLost { error },
         }
     }
 
@@ -925,10 +966,17 @@ impl Run {
             let frame_bytes = open.agreement.device.frame_bytes();
             let mut done = 0;
             while done * frame_bytes < tail.len() {
-                done += open.sink.write(&tail[done * frame_bytes..])?.frames;
+                let w = self
+                    .sink
+                    .as_mut()
+                    .unwrap()
+                    .sink
+                    .write(&tail[done * frame_bytes..])?;
+                done += w.frames;
+                self.wrote(w);
             }
-            self.written += done as u64;
         }
+        let open = self.sink.as_ref().unwrap();
         let rate = open.agreement.device.rate;
         let last = frames_of(LAST.as_nanos() as u64, rate);
         let step = open.sink.step();
@@ -941,7 +989,6 @@ impl Run {
                 return Ok(false);
             }
             let started = self.sink.as_mut().unwrap().sink.start()?;
-            // dry: the drain says whether all of it was played or the device is gone
             let Some(held) = self.follow()? else {
                 break;
             };
@@ -964,7 +1011,16 @@ impl Run {
             }
         }
         self.sink.as_mut().unwrap().sink.drain()?;
+        // an unplugged device may say to the drain too that it ran dry, as if all of it was played: it had
+        // no time to
+        if self.unplayed() > last + step {
+            return Err(DeviceError::new(
+                DeviceErrorKind::Gone,
+                "the device stopped before it played what it held",
+            ));
+        }
         self.sink = None;
+        self.dry_at = None;
         self.follow()?;
         Ok(true)
     }
@@ -973,13 +1029,7 @@ impl Run {
     /// refused and skipped; `Err(Some(_))`: the device is lost.
     fn open_stream(&mut self, index: usize, decoder: &Source) -> Result<(), Option<EndReason>> {
         let file = decoder.format();
-        let lost = |error: DeviceError| {
-            Some(EndReason::DeviceLost {
-                index,
-                frame: 0,
-                error,
-            })
-        };
+        let lost = |error: DeviceError| Some(EndReason::DeviceLost { error });
         // For DSD the device is asked about the PCM rate that DoP would use (and its neighbours).
         let caps = self.output.capabilities(asked_rate(file)).map_err(lost)?;
         let (agreement, guarantee) = match judge(file, &caps, self.options.dop, decoder.lossless()) {
@@ -992,6 +1042,8 @@ impl Run {
         match self.output.open(agreement.device) {
             Ok(sink) => {
                 self.sink_paused = false;
+                self.told.1 = 0;
+                self.dry_at = None;
                 self.sink = Some(Open {
                     sink,
                     file,
@@ -1033,7 +1085,14 @@ impl Run {
                 paused = control.changed.wait(paused).unwrap();
             }
             if !*paused && !self.stopped() {
-                self.sink.as_mut().unwrap().sink.pause(false)?;
+                let sink = &mut self.sink.as_mut().unwrap().sink;
+                sink.pause(false)?;
+                // it held some and holds none: it cannot pause, ran dry and was made ready again
+                if self.told.1 > 0 && matches!(sink.delay(), Ok(Some(0))) {
+                    self.dry_at = Some(self.written);
+                } else {
+                    self.told.0 = Instant::now();
+                }
                 self.sink_paused = false;
                 self.send(Event::Resumed);
             }
@@ -1071,12 +1130,7 @@ impl Run {
                     }
                     return Ok(false);
                 }
-                Err(error) => {
-                    return Err(Stop::Lost {
-                        frame: *played,
-                        error,
-                    });
-                }
+                Err(error) => return Err(Stop::Lost(error)),
             }
             let wrote = self
                 .sink
@@ -1086,27 +1140,20 @@ impl Run {
                 .write(&data[done * frame_bytes..]);
             match wrote {
                 Ok(w) => {
+                    self.wrote(w);
                     if w.underrun {
-                        // it ran dry: all it held before this write was heard
-                        self.say_until(self.written);
                         self.send(Event::Underrun {
                             index,
                             frame: *played + done as u64,
                         });
                     }
                     done += w.frames;
-                    self.written += w.frames as u64;
                     self.follow().ok();
                     if w.frames == 0 && !w.underrun {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }
-                Err(error) => {
-                    return Err(Stop::Lost {
-                        frame: *played + done as u64,
-                        error,
-                    });
-                }
+                Err(error) => return Err(Stop::Lost(error)),
             }
         }
         *played += total as u64;
@@ -1194,6 +1241,8 @@ mod tests {
             sink_paused: false,
             left: Vec::new(),
             written: 0,
+            told: (Instant::now(), 0),
+            dry_at: None,
             origin: (0, 0),
             coming: VecDeque::new(),
         };

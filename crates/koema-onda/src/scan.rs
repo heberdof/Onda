@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashSet,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -21,6 +21,9 @@ pub const DSD: &[&str] = &["dsf", "dff"];
 /// The cue sheet: the text that tells where the songs of a disc kept in one file start.
 pub const CUE: &str = "cue";
 
+/// Lists of songs: a text with a file on each line.
+pub const LIST: &[&str] = &["m3u", "m3u8"];
+
 /// Video files: they enter the Fila as music does, and the probe tells whether there is a picture in them.
 pub const VIDEO: &[&str] = &[
     "mp4", "m4v", "mkv", "webm", "avi", "mov", "mpg", "mpeg", "ogv", "wmv", "ts",
@@ -36,6 +39,13 @@ pub enum Why {
     Missing,
     /// A cue sheet that cannot be opened: what is wrong with it, as a sentence.
     Sheet(String),
+    /// Named by a list of songs with an address that is not a place on this computer.
+    Elsewhere,
+    /// A list of songs that was not read to its end: it, and the lists before it, go past the limit. Whether
+    /// it was the limit of songs.
+    ListCut(bool),
+    /// A list that names no song, or is no text.
+    EmptyList,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -45,11 +55,27 @@ pub struct Scan {
     /// The places in `files` of what was found inside a folder (the others were named by the person): the
     /// same file may be there both ways.
     pub in_folders: HashSet<usize>,
+    /// What in a folder could not be looked at: it is not known to be missing, nor what it is.
+    pub unseen: Vec<PathBuf>,
+}
+
+/// Whether the name says the file may be sound or video, or a cue sheet.
+pub fn is_known(path: &Path) -> bool {
+    let ext = extension(path);
+    ext == CUE
+        || [SOUND, DSD, VIDEO]
+            .iter()
+            .any(|kind| kind.contains(&ext.as_str()))
 }
 
 /// Whether the name says the file is a cue sheet.
 pub fn is_cue(path: &Path) -> bool {
     extension(path) == CUE
+}
+
+/// Whether the name says the file is a list of songs.
+pub fn is_list(path: &Path) -> bool {
+    LIST.contains(&extension(path).as_str())
 }
 
 /// Whether the name says the file is one of sound.
@@ -109,6 +135,52 @@ pub fn scan(paths: &[PathBuf]) -> Scan {
     found
 }
 
+/// The paths in a folder, in a stable order, without the hidden ones, and what went wrong with an entry that could
+/// not be read, if one could not.
+pub fn list(dir: &Path) -> io::Result<(Vec<PathBuf>, Option<io::Error>)> {
+    let (mut paths, mut unread) = (Vec::new(), None);
+    for entry in fs::read_dir(dir)? {
+        match entry {
+            Ok(entry) if entry.file_name().as_encoded_bytes().starts_with(b".") => {}
+            Ok(entry) => paths.push(entry.path()),
+            Err(error) => unread = Some(error),
+        }
+    }
+    paths.sort_by_key(|path| sort_key(path));
+    Ok((paths, unread))
+}
+
+/// What a path found in a folder is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Folder,
+    /// It may be sound or video, or a cue sheet, by its name.
+    File,
+    Other,
+}
+
+/// Looks at a path found in a folder. An error says that it was not seen, not that nothing is there.
+pub fn kind(path: &Path) -> io::Result<(Kind, fs::Metadata)> {
+    let meta = fs::metadata(path)?;
+    let kind = if meta.is_dir() {
+        Kind::Folder
+    } else if is_known(path) && (meta.is_file() || is_cue(path)) {
+        Kind::File
+    } else {
+        Kind::Other
+    };
+    Ok((kind, meta))
+}
+
+/// The answer about `path`, or nothing if it is not there any more, not even as a link to nowhere: that is seen.
+pub fn if_there<T>(path: &Path, answer: io::Result<T>) -> io::Result<Option<T>> {
+    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    match answer {
+        Err(error) if gone(&error) && path.symlink_metadata().is_err_and(|error| gone(&error)) => Ok(None),
+        answer => answer.map(Some),
+    }
+}
+
 fn walk(dir: &Path, found: &mut Scan, seen: &mut HashSet<PathBuf>) {
     // a link back up the tree is read once
     let Ok(real) = fs::canonicalize(dir) else {
@@ -118,8 +190,8 @@ fn walk(dir: &Path, found: &mut Scan, seen: &mut HashSet<PathBuf>) {
     if !seen.insert(real) {
         return;
     }
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
+    let (entries, unread) = match list(dir) {
+        Ok(listed) => listed,
         Err(error) => {
             found
                 .left_out
@@ -127,32 +199,18 @@ fn walk(dir: &Path, found: &mut Scan, seen: &mut HashSet<PathBuf>) {
             return;
         }
     };
-    let mut entries: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .collect();
-    entries.sort_by_key(|path| sort_key(path));
+    if unread.is_some() {
+        found.unseen.push(dir.to_owned());
+    }
     for entry in entries {
-        let hidden = entry
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with('.'));
-        if hidden {
-            continue;
-        }
-        let Ok(meta) = fs::metadata(&entry) else { continue };
-        if meta.is_dir() {
-            walk(&entry, found, seen);
-        } else {
-            let ext = extension(&entry);
-            let listed = [SOUND, DSD, VIDEO]
-                .iter()
-                .any(|kind| kind.contains(&ext.as_str()));
-            if (listed && meta.is_file()) || ext == CUE {
+        match kind(&entry) {
+            Ok((Kind::Folder, _)) => walk(&entry, found, seen),
+            Ok((Kind::File, _)) => {
                 found.in_folders.insert(found.files.len());
                 found.files.push(entry);
-            } else {
-                found.left_out.push((entry, Why::NotSound));
             }
+            Ok((Kind::Other, _)) => found.left_out.push((entry, Why::NotSound)),
+            Err(_) => found.unseen.push(entry),
         }
     }
 }
@@ -164,6 +222,18 @@ mod tests {
     fn touch(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"x").unwrap();
+    }
+
+    #[test]
+    fn what_could_not_be_looked_at_is_told_apart_from_what_was_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(&dir.path().join("a.mp3"));
+        let gone = dir.path().join("gone.mp3");
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &gone).unwrap();
+        let found = scan(&[dir.path().to_owned()]);
+        assert_eq!(found.files, [dir.path().join("a.mp3")]);
+        assert_eq!(found.unseen, [gone]);
+        assert!(found.left_out.is_empty());
     }
 
     #[test]

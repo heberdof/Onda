@@ -17,6 +17,11 @@ pub struct Asking {
     pub window: gtk::Window,
     pub skip: gtk::Button,
     pub shared: gtk::Button,
+    heading: gtk::Label,
+    /// The song whose turn it is.
+    pub song: gtk::Label,
+    has: gtk::Label,
+    accepts: gtk::Label,
 }
 
 impl Asking {
@@ -43,36 +48,21 @@ impl Asking {
             label.set_width_chars(52);
             label
         };
-        let heading = fill(
-            ngettext(
-                "O aparelho não aceita {} faixa desta Fila no modo exclusivo",
-                "O aparelho não aceita {} faixas desta Fila no modo exclusivo",
-                question.count as u32,
-            ),
-            &[&question.count.to_string()],
-        );
-        let heading = text(heading);
+        let heading = text(String::new());
         heading.add_css_class("section-title");
-        let first = match question.artist.is_empty() {
-            true => question.title.clone(),
-            false => fill(gettext("{} · {}"), &[&question.title, &question.artist]),
-        };
-        let first = text(first);
-        first.add_css_class("faixa-titulo");
+        let song = text(String::new());
+        song.add_css_class("faixa-titulo");
         let well = gtk::Grid::builder().column_spacing(32).row_spacing(4).build();
         well.add_css_class("sheet-well");
-        for (column, (name, value)) in [
-            (gettext("A primeira tem"), &question.has),
-            (gettext("O aparelho aceita"), &question.accepts),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let name = gtk::Label::builder().label(&name).xalign(0.0).build();
+        let [has, accepts] =
+            [gettext("Esta tem"), gettext("O aparelho aceita")].map(|name| (name, gtk::Label::new(None)));
+        for (column, (name, value)) in [&has, &accepts].into_iter().enumerate() {
+            let name = gtk::Label::builder().label(name).xalign(0.0).build();
             name.add_css_class("sheet-label");
-            let value = gtk::Label::builder().label(value).xalign(0.0).wrap(true).build();
+            value.set_xalign(0.0);
+            value.set_wrap(true);
             well.attach(&name, column as i32, 0, 1, 1);
-            well.attach(&value, column as i32, 1, 1, 1);
+            well.attach(value, column as i32, 1, 1, 1);
         }
         let only_this_fila = text(gettext("Esta resposta vale só para esta Fila."));
         only_this_fila.add_css_class("sheet-warning");
@@ -86,16 +76,24 @@ impl Asking {
         buttons.append(&shared);
         content.append(&heading);
         content.append(&text(gettext(
-            "No modo exclusivo o Onda não converte nada sozinho. As faixas estão marcadas na Fila; a primeira é esta:",
+            "No modo exclusivo o Onda não converte nada sozinho. As faixas estão marcadas na Fila; a da vez é esta:",
         )));
-        content.append(&first);
+        content.append(&song);
         content.append(&well);
         content.append(&text(gettext(
             "Pelo modo compartilhado, o sinal do modo exclusivo apaga em cada uma delas e o som passa pela mistura do sistema.",
         )));
         content.append(&only_this_fila);
         content.append(&buttons);
-        window.set_child(Some(&content));
+        // by itself GTK takes the height for this width and then widens the window until no sentence breaks: the scrolled
+        // one keeps the width that the sentences ask for, and it scrolls on a screen too low for them
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .child(&content)
+            .build();
+        window.set_child(Some(&scroll));
         // the screen reader says the question first, then finds the answers by their words
         window.update_property(&[gtk::accessible::Property::Label(&gettext(
             "Pergunta: o que fazer com as faixas que o aparelho não aceita",
@@ -123,6 +121,34 @@ impl Asking {
                 parent.disconnect(id);
             }
         });
-        Asking { window, skip, shared }
+        let asking = Asking {
+            window,
+            skip,
+            shared,
+            heading,
+            song,
+            has: has.1,
+            accepts: accepts.1,
+        };
+        asking.show(question);
+        asking
+    }
+
+    /// Puts `question` in the window: the turn may go to another song while it waits.
+    pub fn show(&self, question: &Question) {
+        self.heading.set_text(&fill(
+            ngettext(
+                "O aparelho não aceita {} faixa desta Fila no modo exclusivo",
+                "O aparelho não aceita {} faixas desta Fila no modo exclusivo",
+                question.count as u32,
+            ),
+            &[&question.count.to_string()],
+        ));
+        self.song.set_text(&match question.artist.is_empty() {
+            true => question.title.clone(),
+            false => fill(gettext("{} · {}"), &[&question.title, &question.artist]),
+        });
+        self.has.set_text(&question.has);
+        self.accepts.set_text(&question.accepts);
     }
 }

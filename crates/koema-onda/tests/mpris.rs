@@ -591,10 +591,57 @@ fn the_words_of_an_opened_song_are_announced_once_its_file_has_been_read() {
             std::fs::write(song.with_extension("lrc"), LYRICS).unwrap();
             let cache = w._dir.path().join("cache");
             let opener = koema_onda::opener::Opener::new(&w.player, &cache, |_| {});
-            opener.open(std::slice::from_ref(&song));
+            open(&opener, std::slice::from_ref(&song));
             w.player.play_index(0);
             wait(&w.context, 20, "the words of the song", || {
                 words(&w).as_deref() == Some(LYRICS)
+            });
+        })
+        .unwrap();
+}
+
+#[test]
+fn in_a_long_fila_the_track_that_starts_and_the_next_one_are_read_before_the_others() {
+    let w = world(0);
+    w.context
+        .with_thread_default(|| {
+            let songs: Vec<_> = (0..400)
+                .map(|n| {
+                    let song = path_in(&w._dir, &format!("{n:03}.wav"));
+                    // the one that plays lasts longer than reading all of them takes
+                    write_wav(&song, 44100, &vec![300; if n == 300 { 44100 * 30 } else { 441 }]);
+                    song
+                })
+                .collect();
+            for song in &songs[300..302] {
+                std::fs::write(song.with_extension("lrc"), LYRICS).unwrap();
+            }
+            let cache = w._dir.path().join("cache");
+            let opener = koema_onda::opener::Opener::new(&w.player, &cache, |_| {});
+            open(&opener, &songs);
+            w.player.play_index(300);
+            wait(&w.context, 30, "the words of the song that plays", || {
+                words(&w).as_deref() == Some(LYRICS)
+            });
+            wait(&w.context, 30, "the next one is read", || {
+                w.player.tracks()[301].read
+            });
+            let tracks = w.player.tracks();
+            let read = tracks.iter().filter(|track| track.read).count();
+            assert!(read < 200, "{read} were read before it");
+            let names: Vec<_> = tracks.iter().map(|track| track.path.clone()).collect();
+            assert_eq!(names, songs, "the Fila keeps its order");
+            // another order brings another next one: it is read before its turn too (one drawn could be read already)
+            for _ in 0..8 {
+                w.player.set_shuffle(true);
+                w.player.set_shuffle(false);
+            }
+            wait(&w.context, 30, "the next one of the drawn order is read", || {
+                let tracks = w.player.tracks();
+                let ahead = tracks.iter().skip_while(|track| track.read);
+                let ahead = ahead.filter(|track| track.read).count();
+                assert!(ahead >= 2, "all was read in its order");
+                ahead > 2
             });
         })
         .unwrap();

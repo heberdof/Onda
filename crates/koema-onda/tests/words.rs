@@ -158,29 +158,100 @@ fn every_word_of_the_code_is_in_english_and_spanish_and_they_translate() {
     assert_eq!(plural("es", 2), "{} pistas");
 }
 
-#[test]
-fn the_spanish_writes_video_with_no_accent_and_equipo_for_the_computer() {
+/// Every sentence the person can read in a language: each translation, whole, and the ones of the menu entry.
+fn said_in(language: &str) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let po = std::fs::read_to_string(root.join("../../po/es.po")).unwrap();
+    let po = std::fs::read_to_string(root.join(format!("../../po/{language}.po"))).unwrap();
     let desktop = std::fs::read_to_string(root.join("data/org.koema.Onda.desktop")).unwrap();
-    // what is translated is all that is not the Portuguese, over as many lines as it takes
-    let mut spanish = String::new();
+    let mut said: Vec<String> = Vec::new();
     let mut translated = false;
     for line in po.lines() {
-        translated = line.starts_with("msgstr") || (translated && line.starts_with('"'));
-        if translated {
-            spanish += line;
-            spanish.push('\n');
+        let begins = line.starts_with("msgstr");
+        translated = begins || (translated && line.starts_with('"'));
+        if begins {
+            said.push(String::new());
+        }
+        if let (true, Some((_, words))) = (translated, line.split_once('"')) {
+            said.last_mut().unwrap().push_str(words.trim_end_matches('"'));
         }
     }
-    let said = desktop.lines().filter(|line| line.contains("[es]="));
-    let spanish = spanish.lines().chain(said).map(str::to_lowercase);
-    let wrong: Vec<String> = spanish
-        .filter(|line| {
-            ["vídeo", "ordenador", "computador"]
-                .iter()
-                .any(|word| line.contains(word))
-        })
-        .collect();
+    said.extend(
+        desktop
+            .lines()
+            .filter(|line| line.contains(&format!("[{language}]=")))
+            .map(str::to_owned),
+    );
+    said
+}
+
+#[test]
+fn the_spanish_writes_video_with_no_accent_and_equipo_for_the_computer() {
+    let mut wrong = said_in("es");
+    wrong.retain(|said| {
+        let said = said.to_lowercase();
+        ["vídeo", "ordenador", "computador"]
+            .iter()
+            .any(|word| said.contains(word))
+    });
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The Spanish speaks to the person as «tú»: no sentence has «usted», nor an order in its form.
+#[test]
+fn the_spanish_speaks_to_the_person_as_tu() {
+    #[rustfmt::skip]
+    const FORMAL: [&str; 62] = [
+        "usted", "ustedes", "abra", "active", "actívelo", "añada", "arrastre", "borre", "busque",
+        "cambie", "cierre", "compruebe", "conecte", "confirme", "continúe", "copie", "corrija",
+        "desactive", "desconecte", "deje", "diga", "elija", "elimine", "escriba", "escuche", "espere",
+        "guarde", "haga", "indique", "instale", "intente", "inténtelo", "introduzca", "lea", "marque",
+        "mire", "mueva", "pause", "pida", "ponga", "pruebe", "puede", "pulse", "quiere", "quite",
+        "reinicie", "reproduzca", "revise", "salga", "seleccione", "siga", "sabe", "suba", "suelte",
+        "suéltelo", "suéltelos", "tenga", "toque", "use", "vacíe", "vaya", "vuelva",
+    ];
+    // who acts in these is not the person
+    const OF_ANOTHER: [&str; 9] = [
+        "este equipo no sabe reproducir",
+        "Onda no sabe dónde guardar",
+        "el sonido puede salir muy fuerte",
+        "el volumen que tenga el propio dispositivo",
+        "cuando se vuelva a activar",
+        "Puede que otro programa",
+        "Puede que el disco esté lleno",
+        "Hasta que se corrija el archivo",
+        "Puede estar en un disco desconectado",
+    ];
+    let said = said_in("es");
+    for phrase in OF_ANOTHER {
+        assert!(
+            said.iter().any(|said| said.contains(phrase)),
+            "no sentence says {phrase:?} any more"
+        );
+    }
+    let mut wrong = said;
+    wrong.retain(|said| {
+        let rest = OF_ANOTHER
+            .iter()
+            .fold(said.clone(), |rest, phrase| rest.replace(phrase, ""))
+            .to_lowercase();
+        rest.split(|c: char| !c.is_alphabetic())
+            .any(|word| FORMAL.contains(&word))
+    });
+    assert!(wrong.is_empty(), "{} sentences: {wrong:#?}", wrong.len());
+}
+
+/// The page of the Fila has one name in each language, and a capital letter wherever it is spoken of.
+#[test]
+fn the_page_of_the_queue_has_one_name_in_each_language() {
+    for (language, wrong_names) in [
+        ("en", ["Fila", "Filas", "fila", "filas", "queue", "queues"]),
+        ("es", ["Fila", "Filas", "fila", "filas", "cola", "colas"]),
+    ] {
+        let mut wrong = said_in(language);
+        wrong.retain(|said| {
+            said.split(|c: char| !c.is_alphabetic())
+                .any(|word| wrong_names.contains(&word))
+        });
+        assert!(wrong.is_empty(), "{language}: {wrong:#?}");
+    }
 }

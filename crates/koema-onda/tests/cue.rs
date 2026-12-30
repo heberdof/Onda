@@ -263,7 +263,7 @@ fn a_sheet_is_a_track_for_each_song_with_its_own_title_artist_and_length() {
     rig(|r| {
         let (cue, wav, _) = r.disc(44100, &[150, 300, 225], None);
         let opener = Opener::new(&r.player, &r.cache(), |_| {});
-        let opened = opener.open(&[cue]);
+        let opened = open(&opener, &[cue]);
         assert_eq!(opened.said, "");
         assert_eq!(opened.first, Some(0));
         r.wait("every song is read", || r.player.tracks().iter().all(|t| t.read));
@@ -292,7 +292,7 @@ fn opening_the_folder_the_sheet_takes_the_place_of_the_big_file_and_the_big_file
         write_wav(&other, 44100, &noise(4410, 5));
         let opener = Opener::new(&r.player, &r.cache(), |_| {});
         // the folder
-        let opened = opener.open(&[r.dir.path().to_owned()]);
+        let opened = open(&opener, &[r.dir.path().to_owned()]);
         assert_eq!(
             opened.said, "",
             "the sheet is not left out, nor is the disc counted twice"
@@ -308,7 +308,7 @@ fn opening_the_folder_the_sheet_takes_the_place_of_the_big_file_and_the_big_file
         assert!(r.player.tracks()[2].cue.is_none());
         // the big file alone
         r.player.clear();
-        opener.open(&[wav.clone()]);
+        open(&opener, &[wav.clone()]);
         r.wait("read", || r.player.tracks().iter().all(|t| t.read));
         let tracks = r.player.tracks();
         assert_eq!(tracks.len(), 1, "the whole file is one track");
@@ -317,7 +317,7 @@ fn opening_the_folder_the_sheet_takes_the_place_of_the_big_file_and_the_big_file
         assert_eq!(tracks[0].duration, Some(nanos_of(225)));
         // the sheet alone
         r.player.clear();
-        opener.open(&[cue]);
+        open(&opener, &[cue]);
         r.wait("read", || r.player.tracks().iter().all(|t| t.read));
         assert_eq!(r.player.tracks().len(), 2);
     });
@@ -343,7 +343,7 @@ fn a_broken_sheet_is_told_in_a_sentence_and_puts_nothing_in_the_fila() {
             ("ilegivel.cue", "a linha 3 não se entende"),
             ("vazia.cue", "a folha não tem nenhuma faixa"),
         ] {
-            let opened = opener.open(&[dir.join(name)]);
+            let opened = open(&opener, &[dir.join(name)]);
             assert_eq!(opened.first, None, "{name}: nothing goes to the Fila");
             assert!(
                 opened.said.contains(&format!("{name} ({said})")),
@@ -452,7 +452,7 @@ fn a_sheet_bigger_than_a_mebibyte_is_not_read_and_says_so() {
         file.set_len(300 * 1024 * 1024).unwrap();
         drop(file);
         let opener = Opener::new(&r.player, &r.cache(), |_| {});
-        let opened = opener.open(&[path]);
+        let opened = open(&opener, &[path]);
         assert_eq!(opened.first, None);
         assert!(
             opened
@@ -500,7 +500,7 @@ fn onda_never_writes_to_the_sheet_nor_to_the_sound_file_nor_to_their_folder() {
         }
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
         let opener = Opener::new(&r.player, &r.cache(), |_| {});
-        let opened = opener.open(&[folder.clone()]);
+        let opened = open(&opener, &[folder.clone()]);
         r.wait("read", || r.player.tracks().iter().all(|t| t.read));
         r.player.play();
         r.wait("it plays", || r.shared.frames() > 2000);
@@ -1700,7 +1700,7 @@ fn a_ripped_disc_with_its_picture_and_its_log_opens_as_its_songs() {
         let opener = Opener::new(&r.player, &r.cache(), |_| {});
         for opened in [dir.join("Album.cue"), dir.clone()] {
             r.player.clear();
-            let _ = opener.open(&[opened.clone()]);
+            let _ = open(&opener, &[opened.clone()]);
             r.wait("read", || r.player.tracks().iter().all(|t| t.read));
             let tracks = r.player.tracks();
             assert_eq!(tracks.len(), 2, "{}", opened.display());
@@ -1728,7 +1728,7 @@ fn two_candidates_are_not_guessed_and_the_file_is_said_to_be_missing() {
             "o arquivo de som disco.wav não está na pasta da folha"
         );
         let opener = Opener::new(&r.player, &r.cache(), |_| {});
-        let opened = opener.open(&[dir.join("folha.cue")]);
+        let opened = open(&opener, &[dir.join("folha.cue")]);
         assert_eq!(opened.first, None);
         assert!(r.player.tracks().is_empty(), "nothing goes to the Fila");
     });
@@ -1790,7 +1790,7 @@ fn opening_the_folder_the_file_found_by_the_name_is_the_one_hidden_behind_the_sh
         write_wav(&flac, 44100, &noise(frame(150, 44100), 4));
         std::fs::write(r.dir.path().join("folha.cue"), sheet("disco.wav", &[0, 75])).unwrap();
         let opener = Opener::new(&r.player, &r.cache(), |_| {});
-        let opened = opener.open(&[r.dir.path().to_owned()]);
+        let opened = open(&opener, &[r.dir.path().to_owned()]);
         assert_eq!(opened.said, "");
         r.wait("read", || r.player.tracks().iter().all(|t| t.read));
         let names: Vec<String> = r.player.tracks().iter().map(|t| t.title.clone()).collect();
@@ -1925,7 +1925,7 @@ fn a_sheet_in_utf_16_is_told_to_have_no_song() {
 /// What opening `path` says, and how many tracks it put in the Fila.
 fn opened(r: &Rig, paths: &[PathBuf]) -> (String, usize) {
     r.player.clear();
-    let opened = Opener::new(&r.player, &r.cache(), |_| {}).open(paths);
+    let opened = open(&Opener::new(&r.player, &r.cache(), |_| {}), paths);
     (opened.said, r.player.len())
 }
 
@@ -2107,7 +2107,7 @@ fn songs_past_the_end_of_the_sound_are_told_and_no_length_is_longer_than_the_sou
         let said: Rc<RefCell<Vec<String>>> = Rc::default();
         let keep = said.clone();
         let opener = Opener::new(&r.player, &r.cache(), move |text| keep.borrow_mut().push(text));
-        opener.open(&[cue]);
+        open(&opener, &[cue]);
         r.wait("every song is read", || r.player.tracks().iter().all(|t| t.read));
         let lengths: Vec<_> = r.player.tracks().iter().map(|t| t.duration).collect();
         assert_eq!(lengths, [Some(nanos_of(150)), Some(nanos_of(75)), None, None]);

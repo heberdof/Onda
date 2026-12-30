@@ -11,6 +11,7 @@ use std::{
 
 use common::*;
 use glib::{VariantDict, variant::ToVariant};
+use koema_onda::library::State;
 
 fn start(bus: &Bus, display: &Broadway, files: &[&std::path::Path]) -> Running {
     start_with(bus, display, "fakesink", files)
@@ -28,20 +29,24 @@ fn start_logging(
     files: &[&std::path::Path],
     errors: Stdio,
 ) -> Running {
-    Running::start(
-        &mut Command::new(env!("CARGO_BIN_EXE_koema-onda"))
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .envs(barrier_env())
-            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-            .env("GDK_BACKEND", "broadway")
-            .env("BROADWAY_DISPLAY", &display.display)
-            .env("ONDA_AUDIO_SINK", sink)
-            .env("GSETTINGS_BACKEND", "memory")
-            .args(files)
-            .stdout(Stdio::null())
-            .stderr(errors),
-    )
+    Running::start(&mut command(bus, display, sink, files, errors))
+}
+
+fn command(bus: &Bus, display: &Broadway, sink: &str, files: &[&std::path::Path], errors: Stdio) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_koema-onda"));
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .envs(barrier_env())
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .env("GDK_BACKEND", "broadway")
+        .env("BROADWAY_DISPLAY", &display.display)
+        .env("ONDA_AUDIO_SINK", sink)
+        .env("GSETTINGS_BACKEND", "memory")
+        .args(files)
+        .stdout(Stdio::null())
+        .stderr(errors);
+    command
 }
 
 #[test]
@@ -138,25 +143,7 @@ fn run_a_second_start_with_a_file_plays_it_in_the_window_that_is_open() {
         1
     );
     // the program's own end: asked through the bus, as a media widget or a window manager would
-    let _ = context.block_on(client.call_future(
-        Some("org.mpris.MediaPlayer2.koema-onda"),
-        "/org/mpris/MediaPlayer2",
-        "org.mpris.MediaPlayer2",
-        "Quit",
-        None,
-        None,
-        gio::DBusCallFlags::NONE,
-        2000,
-    ));
-    let end = std::time::Instant::now() + Duration::from_secs(10);
-    while first.try_wait().unwrap().is_none() {
-        if std::time::Instant::now() > end {
-            first.kill().unwrap();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let _ = first.wait();
+    quit(&context, &client, &mut first, &path_in(&dir, "first.err"));
 }
 
 /// Runs `context` until `done`, or panics with `explain` after `seconds`.
@@ -171,6 +158,46 @@ fn wait_saying(
         assert!(std::time::Instant::now() < end, "{}", explain());
         pump(context, 20);
     }
+}
+
+/// How long the program may take to answer: a desktop calls a window that is silent for about five seconds a stuck one.
+const ANSWERS_IN_MS: i32 = 3000;
+
+/// Asks the program to end, as a media widget would, and waits until it did; `log` is what it says on its error output.
+/// The call is made again only while the bus has nobody by that name yet, never because the answer is late: the program
+/// obeys a late one too and leaves the bus, and from then on every call finds nobody.
+fn quit(
+    context: &glib::MainContext,
+    client: &gio::DBusConnection,
+    program: &mut Running,
+    log: &std::path::Path,
+) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let asked = client.call_future(
+            Some(koema_onda::mpris::BUS_NAME),
+            koema_onda::mpris::PATH,
+            "org.mpris.MediaPlayer2",
+            "Quit",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            ANSWERS_IN_MS,
+        );
+        match context.block_on(asked) {
+            Ok(_) => break,
+            Err(error) => assert!(
+                error.matches(gio::DBusError::ServiceUnknown) && std::time::Instant::now() < end,
+                "the program does not answer: {error}; it is {:?} and said {:?}",
+                program.try_wait(),
+                std::fs::read_to_string(log)
+            ),
+        }
+        pump(context, 20);
+    }
+    wait(context, 5, "the program ends", || {
+        program.try_wait().unwrap().is_some()
+    });
 }
 
 /// What the program says on the bus about its player, from the first start on.
@@ -290,6 +317,33 @@ fn a_sink_that_cannot_be_made_is_an_error_and_never_the_systems_sink() {
         .unwrap();
 }
 
+/// What each thread of the process and of its children does: its name, its state and the processor time it had (the
+/// fields of `/proc/<pid>/stat`, in hundredths of a second), and where in the system it waits.
+fn doing(pid: u32) -> String {
+    let mut said = String::new();
+    for thread in std::fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let read = |name| std::fs::read_to_string(thread.path().join(name)).unwrap_or_default();
+        let stat = read("stat");
+        let (name, rest) = stat.rsplit_once(") ").unwrap_or_default();
+        let field = |n: usize| rest.split(' ').nth(n).unwrap_or_default();
+        said += &format!(
+            "{name}) {} user {} system {} in {}\n",
+            field(0),
+            field(11),
+            field(12),
+            read("wchan")
+        );
+        for child in read("children").split_whitespace() {
+            said += &doing(child.parse().unwrap());
+        }
+    }
+    said
+}
+
 fn run_a_sink_that_cannot_be_made_is_an_error_and_never_the_systems_sink() {
     setup();
     let bus = Bus::start("nosink");
@@ -297,6 +351,8 @@ fn run_a_sink_that_cannot_be_made_is_an_error_and_never_the_systems_sink() {
     let dir = temp();
     let a = path_in(&dir, "a.wav");
     write_wav(&a, 44100, &vec![300; 4410]);
+    // a file and not a pipe: a helper of the program would hold the pipe open after it
+    let log = path_in(&dir, "errors");
     let mut command = Command::new(env!("CARGO_BIN_EXE_koema-onda"));
     command
         .env_clear()
@@ -309,22 +365,25 @@ fn run_a_sink_that_cannot_be_made_is_an_error_and_never_the_systems_sink() {
         .env("ONDA_AUDIO_SINK", "no-such-sink-element")
         .arg(&a)
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(std::fs::File::create(&log).unwrap());
     let mut child = Running::start(&mut command);
-    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let begun = std::time::Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if std::time::Instant::now() > end {
-            let _ = child.kill();
-            panic!("the program went on with a sink that does not exist");
+        if begun.elapsed() > Duration::from_secs(20) {
+            panic!(
+                "after {:?} the program went on with a sink that does not exist; it said {:?}; it was at:\n{}",
+                begun.elapsed(),
+                std::fs::read_to_string(&log),
+                doing(child.id())
+            );
         }
         std::thread::sleep(Duration::from_millis(100));
     };
     assert!(!status.success(), "it ends with a failure");
-    let mut said = String::new();
-    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut said).unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
     assert!(said.contains("no-such-sink-element"), "it says which one: {said}");
 }
 
@@ -488,6 +547,34 @@ fn run_repeat_and_shuffle_come_back() {
     let _ = program.wait();
 }
 
+#[test]
+fn a_list_that_does_not_answer_does_not_keep_the_program_from_ending() {
+    glib::MainContext::new()
+        .with_thread_default(run_a_list_that_does_not_answer_does_not_keep_the_program_from_ending)
+        .unwrap();
+}
+
+fn run_a_list_that_does_not_answer_does_not_keep_the_program_from_ending() {
+    setup();
+    let bus = Bus::start("stuck");
+    let display = Broadway::start(107);
+    let dir = temp();
+    write_wav(&path_in(&dir, "uma.wav"), 44100, &[300; 441]);
+    let list = path_in(&dir, "parada.m3u");
+    std::fs::write(&list, "uma.wav\n").unwrap();
+    let held = Held::new(&list);
+    let client = bus.connect();
+    let context = glib::MainContext::ref_thread_default();
+    let log = path_in(&dir, "said.err");
+    let errors = std::fs::File::create(&log).unwrap();
+    let mut program = start_logging(&bus, &display, "fakesink", &[&list], errors.into());
+    wait(&context, 30, "the list is being read", || held.is_waited_for());
+    // it answers while it waits, and ends when asked
+    quit(&context, &client, &mut program, &log);
+    assert!(program.wait().unwrap().success());
+    assert!(held.is_waited_for(), "the list never answered");
+}
+
 /// The build of the AppImage asks the program which SQLite it runs with.
 #[test]
 fn the_version_says_which_sqlite_is_in_use() {
@@ -506,4 +593,71 @@ fn the_version_says_which_sqlite_is_in_use() {
             rusqlite::version()
         )
     );
+}
+
+/// The library is the program's own from its start: it reads the folder of music that the system names, keeps what it
+/// finds in the person's data folder, and leaves no mark on the file it was at when it ends.
+#[test]
+fn the_folder_of_music_is_read_into_the_library_until_the_program_ends() {
+    glib::MainContext::new()
+        .with_thread_default(run_the_folder_of_music_is_read_into_the_library_until_the_program_ends)
+        .unwrap();
+}
+
+fn run_the_folder_of_music_is_read_into_the_library_until_the_program_ends() {
+    setup();
+    let bus = Bus::start("library");
+    let display = Broadway::start(37);
+    let person = temp();
+    let at = |name: &str| person.path().join(name);
+    let (home, data, config) = (at("home"), at("data"), at("config"));
+    for folder in [home.join("Minhas músicas"), home.join("Vídeos"), config.clone()] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let folders = "XDG_MUSIC_DIR=\"$HOME/Minhas músicas\"\nXDG_VIDEOS_DIR=\"$HOME/Vídeos\"\n";
+    std::fs::write(config.join("user-dirs.dirs"), folders).unwrap();
+    for song in 0..200 {
+        write_wav(
+            &home.join(format!("Minhas músicas/{song:03}.wav")),
+            44100,
+            &[300; 4410],
+        );
+    }
+    write_wav(&home.join("fora.wav"), 44100, &[300; 4410]);
+    let client = bus.connect();
+    let context = glib::MainContext::ref_thread_default();
+    let log = at("said.err");
+    let errors = std::fs::File::create(&log).unwrap();
+    let mut program = Running::start(
+        command(&bus, &display, "fakesink", &[], errors.into())
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", &data)
+            .env("XDG_CONFIG_HOME", &config),
+    );
+    let library = koema_onda::library::dir(&data).join("library.db");
+    let found = || {
+        let db = rusqlite::Connection::open_with_flags(&library, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+        let count = db.query_row("SELECT count(*) FROM tracks", [], |row| row.get::<_, i64>(0));
+        count.ok()
+    };
+    wait(&context, 30, "songs come to the library", || {
+        found().is_some_and(|songs| songs > 2)
+    });
+    quit(&context, &client, &mut program, &log);
+    assert!(program.wait().unwrap().success());
+    let library = koema_onda::library::Library::open(&data).unwrap();
+    let known = library.known().unwrap();
+    assert!(
+        (3..200).contains(&known.len()),
+        "it ended in the middle: {}",
+        known.len()
+    );
+    let marked: Vec<_> = known
+        .iter()
+        .filter(|known| known.state == State::Reading)
+        .collect();
+    assert!(marked.is_empty(), "{marked:?}");
+    let music = home.join("Minhas músicas");
+    assert!(known.iter().all(|known| known.file.path.starts_with(&music)));
 }

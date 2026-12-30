@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// The kinds Onda opens, as the desktop entry lists them (a test keeps the two lists equal).
-pub const SUPPORTED_MIME_TYPES: [&str; 25] = [
+pub const SUPPORTED_MIME_TYPES: [&str; 26] = [
     "audio/flac",
     "audio/x-flac",
     "audio/mpeg",
@@ -38,6 +38,7 @@ pub const SUPPORTED_MIME_TYPES: [&str; 25] = [
     "video/x-ms-wmv",
     "video/mp2t",
     "application/x-cue",
+    "audio/x-mpegurl",
 ];
 
 pub const PATH: &str = "/org/mpris/MediaPlayer2";

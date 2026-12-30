@@ -478,6 +478,167 @@ fn a_device_that_says_it_ran_dry_and_then_is_gone_does_not_move_the_place() {
     }
 }
 
+// ---- a converter pulled out while it plays, as a real one was seen to go ----
+
+/// What a converter of 24 bits in three bytes gets for samples that are equal in both channels.
+fn bytes_in_24(samples: &[i16]) -> Vec<u8> {
+    let sample = |s: &i16| [&[0], &s.to_le_bytes()[..]].concat();
+    samples.iter().flat_map(|s| sample(s).repeat(2)).collect()
+}
+
+fn frames_in(milliseconds: u64) -> usize {
+    (milliseconds * 44100 / 1000) as usize
+}
+
+const MILLISECOND: u64 = SECOND / 1000;
+
+impl Scene {
+    /// The Fila of such a converter: songs of 44.1 kHz and 16 bits.
+    fn songs_in_24(&self, seconds: &[u32]) -> Vec<Vec<i16>> {
+        self.device.accept(Capabilities {
+            samples: vec![Sample::S24],
+            rates: vec![44100],
+            channels: vec![2],
+            dsd: Vec::new(),
+        });
+        self.songs(&seconds.iter().map(|s| (44100, *s)).collect::<Vec<_>>())
+    }
+
+    /// A jump while the music plays, made: what the device held of the old place is gone.
+    fn jumps_to(&self, place: u64) {
+        let discarded = self.device.discarded();
+        self.player.seek(place * MILLISECOND);
+        self.wait("the jump is made", || self.device.discarded() > discarded);
+    }
+
+    /// The cable is pulled with `place` (in milliseconds) of `song` heard, and the device takes `refills`
+    /// whole buffers before it is gone: the place kept is that one, and the music goes on from it.
+    fn pulled_at(&self, place: u64, refills: usize, song: &[i16]) {
+        self.wait("the place follows", || self.near(place * MILLISECOND));
+        let current = self.player.current();
+        if refills > 0 {
+            self.wait("the device is full", || self.device.full());
+        }
+        self.device.hold_at(0);
+        self.device.wait_until_held();
+        self.device.pull(refills);
+        self.device.let_go();
+        self.wait("the device is gone or the music is over", || {
+            !self.notices().is_empty() || self.player.state() != State::Playing
+        });
+        self.is_at(place * MILLISECOND, "pulled out");
+        assert!(matches!(self.notices()[..], [Notice::DeviceLost(_)]));
+        assert_eq!(self.player.state(), State::Paused);
+        assert_eq!(self.player.current(), current);
+        self.device.unplug(false);
+        let before = self.device.heard().len();
+        self.player.play();
+        let from = frames_in(place);
+        assert!(
+            self.first_heard(before)[..3996] == bytes_in_24(&song[from..from + 666]),
+            "the first sound is not the one of the place kept"
+        );
+    }
+}
+
+/// Measured: heard up to 81.0 s after a jump back, kept 145.1.
+#[test]
+fn a_converter_pulled_out_after_a_jump_back_keeps_the_place_that_was_heard() {
+    scene(|s| {
+        let song = s.songs_in_24(&[180]).remove(0);
+        s.player.play();
+        s.hear(100);
+        s.jumps_to(113_280);
+        s.hear(frames_in(64_000));
+        s.wait("the place follows", || s.near(177_280 * MILLISECOND));
+        s.jumps_to(27_280);
+        s.hear(frames_in(81_000 - 27_280));
+        s.pulled_at(81_000, 31, &song);
+    });
+}
+
+/// Measured: heard up to 214.5 s with no jump since the device was opened, kept 238.6.
+#[test]
+fn a_converter_pulled_out_with_no_jump_keeps_the_place_that_was_heard() {
+    scene(|s| {
+        let song = s.songs_in_24(&[250]).remove(0);
+        s.player.play();
+        s.hear(100);
+        s.player.pause();
+        s.player.seek(145_067 * MILLISECOND);
+        s.player.play();
+        s.hear(frames_in(214_540 - 145_067));
+        s.pulled_at(214_540, 11, &song);
+    });
+}
+
+/// Measured: heard up to 0.76 s of the second song, kept 28.8.
+#[test]
+fn a_converter_pulled_out_just_after_a_song_began_keeps_the_place_that_was_heard() {
+    scene(|s| {
+        let song = s.songs_in_24(&[20, 40]).remove(1);
+        s.player.play();
+        s.hear(frames_in(20_756));
+        s.wait("the second song", || s.player.current() == Some(1));
+        s.pulled_at(756, 13, &song);
+    });
+}
+
+/// The pulled converter takes all that is left of the song, and then cannot be started.
+#[test]
+fn a_converter_pulled_out_that_takes_the_rest_of_the_song_and_does_not_start_keeps_the_place() {
+    scene(|s| {
+        let song = s.songs_in_24(&[20, 15]).remove(1);
+        s.device.start_fails_when_pulled();
+        s.player.play();
+        s.hear(frames_in(20_600));
+        s.wait("the second song", || s.player.current() == Some(1));
+        s.pulled_at(600, 100, &song);
+    });
+}
+
+/// The second song is being written, and the first is the one heard.
+#[test]
+fn a_converter_pulled_out_just_before_a_song_ends_keeps_that_song() {
+    scene(|s| {
+        let song = s.songs_in_24(&[20, 40]).remove(0);
+        s.player.play();
+        s.hear(frames_in(19_000));
+        s.pulled_at(19_000, 3, &song);
+    });
+}
+
+/// All is written: the device says that it ran dry, and to the last question that all was played. It had
+/// no time to.
+#[test]
+fn a_converter_pulled_out_at_the_end_of_a_song_does_not_end_the_song() {
+    scene(|s| {
+        let song = s.songs_in_24(&[6]).remove(0);
+        s.player.play();
+        s.hear(frames_in(5_000));
+        s.pulled_at(5_000, 0, &song);
+    });
+}
+
+/// The same with another song after it, for which the device is to be opened again: the Fila does not go on to
+/// that one.
+#[test]
+fn a_converter_pulled_out_before_a_song_of_another_rate_keeps_the_song_that_was_heard() {
+    scene(|s| {
+        s.device.accept(Capabilities {
+            samples: vec![Sample::S24],
+            rates: vec![44100, 96000],
+            channels: vec![2],
+            dsd: Vec::new(),
+        });
+        let song = s.songs(&[(44100, 6), (96000, 4)]).remove(0);
+        s.player.play_index(0);
+        s.hear(frames_in(5_000));
+        s.pulled_at(5_000, 0, &song);
+        assert_eq!(s.player.current(), Some(0));
+    });
+}
+
 #[test]
 fn a_song_whose_card_was_taken_by_force_goes_on_from_where_it_was() {
     for sheet in [false, true] {
@@ -2101,6 +2262,216 @@ fn a_song_chosen_again_or_taken_by_the_device_before_does_not_go_on_from_its_pla
             );
         });
     }
+}
+
+/// The person plays, or turns the mode off, instead of answering what to do with a song the device does not take: it
+/// goes on from where it was when the question stopped it.
+#[test]
+fn a_song_stopped_by_the_question_of_the_refused_goes_on_from_its_place_after_a_play_or_with_the_mode_off() {
+    use koema_onda::player::OnRefusal::Shared;
+    type Does = [(&'static str, fn(&Player)); 5];
+    let does: Does = [
+        ("play and answer", |player| {
+            player.play();
+            player.answer_refused(Shared);
+        }),
+        ("play twice and answer", |player| {
+            player.toggle();
+            player.toggle();
+            player.answer_refused(Shared);
+        }),
+        ("mode off", |player| player.set_exclusive(false)),
+        ("play and mode off", |player| {
+            player.play();
+            player.set_exclusive(false);
+        }),
+        ("mode off by the cancel of the volume", |player| {
+            player.cancel_exclusive()
+        }),
+    ];
+    for (what, act) in does {
+        // the question comes at once; after a pause; or after the one of the volume, when the Fila has gone on to the song
+        for before in ["", "a pause", "the volume"] {
+            let after_the_volume = before == "the volume";
+            scene(|s| {
+                let songs = s.songs(&[(44100, 1), (44100, 4)]);
+                if after_the_volume {
+                    the_question_waits(s);
+                    the_second_sounds(s);
+                } else {
+                    takes_only(s, 48000);
+                    s.player.set_exclusive(false);
+                    s.player.play_index(1);
+                    s.wait("it sounds", || s.shared.frames() > 22050);
+                }
+                if before == "a pause" {
+                    s.player.pause();
+                    pump(&s.context, 200);
+                }
+                // the song sounds on until the mode takes it: by the time that passes
+                let (asked, place) = (std::time::Instant::now(), s.player.position().unwrap());
+                if after_the_volume {
+                    s.player.confirm_exclusive();
+                } else {
+                    s.player.set_exclusive(true);
+                }
+                if before == "a pause" {
+                    s.player.play();
+                }
+                let passed = (asked.elapsed().as_secs_f64() * 44100.0) as usize;
+                s.wait("the question", || s.player.question().is_some());
+                assert_eq!(s.player.state(), State::Stopped);
+                s.shared.clear();
+                act(&s.player);
+                assert!(s.player.question().is_none());
+                s.wait("the end", || s.ended());
+                let (sound, song) = (s.shared.left(), &songs[1]);
+                let from = song.len() - sound.len().min(song.len());
+                let what = format!("{what}, after: {before:?}");
+                assert!(
+                    !sound.is_empty() && sound == song[from..],
+                    "{what}: to the end, in one piece"
+                );
+                let first = (place as u128 * 44100 / u128::from(SECOND)) as usize;
+                assert!(
+                    (first.saturating_sub(2)..first + passed + 8820).contains(&from),
+                    "{what}: from {from}, not {first}"
+                );
+            });
+        }
+    }
+}
+
+/// A song that was not sounding when its turn came has no place: with the question on the screen, a play keeps the
+/// question there, the mode turned off starts nothing, and a play then starts it from its beginning.
+#[test]
+fn a_song_that_only_had_its_turn_does_not_start_when_the_mode_is_turned_off_at_the_question() {
+    for played in [false, true] {
+        scene(|s| {
+            takes_only(s, 48000);
+            let songs = s.songs(&[(44100, 1)]);
+            s.player.play();
+            s.wait("the question", || s.player.question().is_some());
+            if played {
+                s.player.play();
+                assert!(s.player.question().is_some(), "it still waits");
+            }
+            s.player.set_exclusive(false);
+            assert_eq!(s.player.state(), State::Stopped, "played: {played}");
+            s.player.play();
+            s.wait("it sounds", || s.shared.frames() > 4410);
+            assert!(
+                s.shared.left()[..1000] == songs[0][..1000],
+                "played: {played}: from its beginning"
+            );
+        });
+    }
+}
+
+/// A song sounds in the shared mode, the mode is turned on, and the device does not take the song: the question is on
+/// the screen. The place where it was stopped.
+fn stopped_by_the_question(s: &Scene) -> u64 {
+    takes_only(s, 48000);
+    s.player.set_exclusive(false);
+    s.player.play_index(0);
+    s.wait("it sounds", || s.shared.frames() > 22050);
+    s.player.pause();
+    pump(&s.context, 200);
+    let place = s.player.position().unwrap();
+    s.player.set_exclusive(true);
+    s.player.play();
+    s.wait("the question", || s.player.question().is_some());
+    s.shared.clear();
+    place
+}
+
+/// A pause with the question on the screen holds: with the mode turned off the song waits at its place, and sounds from
+/// there when the person asks. A play after the pause is the last word.
+#[test]
+fn a_pause_at_the_question_of_the_refused_holds_when_the_mode_is_turned_off() {
+    for played_again in [false, true] {
+        scene(|s| {
+            let songs = s.songs(&[(44100, 4)]);
+            let place = stopped_by_the_question(s);
+            s.player.pause();
+            assert!(s.player.question().is_some(), "it still waits");
+            if played_again {
+                s.player.play();
+            }
+            s.player.set_exclusive(false);
+            if !played_again {
+                assert_eq!(
+                    (s.player.state(), s.player.position()),
+                    (State::Paused, Some(place))
+                );
+                pump(&s.context, 500);
+                assert_eq!(s.shared.frames(), 0, "nothing sounds");
+                s.player.play();
+            }
+            s.wait("the end", || s.ended());
+            let (sound, song) = (s.shared.left(), &songs[0]);
+            let from = song.len() - sound.len().min(song.len());
+            assert!(
+                !sound.is_empty() && sound == song[from..],
+                "to the end, in one piece"
+            );
+            let first = (place as u128 * 44100 / u128::from(SECOND)) as usize;
+            assert!(from.abs_diff(first) <= 2, "from {from}, not {first}");
+        });
+    }
+}
+
+/// The ways out of the question for a song that it stopped in the middle, at once or after a pause: "Tocar estas pelo modo
+/// compartilhado" goes on with it from its place, and "Pular estas" with the next one, from its beginning.
+#[test]
+fn the_song_stopped_by_the_question_goes_on_from_its_place_or_the_next_one_begins() {
+    use koema_onda::player::OnRefusal::{Shared, Skip};
+    for (answer, paused) in [(Shared, false), (Shared, true), (Skip, false), (Skip, true)] {
+        scene(|s| {
+            let songs = s.songs(&[(44100, 4), (48000, 1)]);
+            let place = stopped_by_the_question(s);
+            if paused {
+                s.player.pause();
+            }
+            s.player.answer_refused(answer);
+            let what = format!("{answer:?}, after a pause: {paused}");
+            if (answer, paused) == (Skip, true) {
+                assert_eq!(
+                    (s.player.state(), s.player.position(), s.player.current()),
+                    (State::Paused, Some(0), Some(1)),
+                    "{what}"
+                );
+                s.player.play();
+            }
+            s.to_the_end();
+            let from = songs[0].len() - s.shared.left().len().min(songs[0].len());
+            assert!(s.shared.left() == songs[0][from..], "{what}: in one piece");
+            let first = match answer {
+                Shared => (place as u128 * 44100 / u128::from(SECOND)) as usize,
+                Skip => songs[0].len(),
+            };
+            assert!(from.abs_diff(first) <= 2, "{what}: from {from}, not {first}");
+            assert!(
+                s.device.heard() == bytes_of(&songs[1]),
+                "{what}: the next one, whole"
+            );
+        });
+    }
+}
+
+/// The person goes on past the last song with the question on the screen: the Fila is over, and the question with it.
+#[test]
+fn the_end_of_the_fila_at_the_question_of_the_refused_takes_the_question_away() {
+    scene(|s| {
+        s.songs(&[(44100, 4)]);
+        stopped_by_the_question(s);
+        s.player.next();
+        assert!(s.player.question().is_none());
+        s.player.set_exclusive(false);
+        assert_eq!(s.player.state(), State::Stopped);
+        pump(&s.context, 500);
+        assert_eq!(s.shared.frames(), 0, "nothing sounds");
+    });
 }
 
 /// The same question asked by play, for a song that was waiting when the mode was turned on: cancelled,

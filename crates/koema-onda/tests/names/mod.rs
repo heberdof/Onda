@@ -53,6 +53,15 @@ pub fn is_presentation(widget: &impl IsA<gtk::Widget>) -> bool {
     }
 }
 
+/// Whether a screen reader is told that the widget can be selected: that it is, or that it is not.
+pub fn is_selectable(widget: &impl IsA<gtk::Widget>) -> bool {
+    let accessible = widget.upcast_ref::<gtk::Widget>().as_ptr() as *mut gtk::ffi::GtkAccessible;
+    // SAFETY: as above.
+    unsafe {
+        gtk::ffi::gtk_test_accessible_has_state(accessible, gtk::ffi::GTK_ACCESSIBLE_STATE_SELECTED) != 0
+    }
+}
+
 /// Whether the widget has any accessible label at all.
 pub fn is_labelled(widget: &impl IsA<gtk::Widget>) -> bool {
     let accessible = widget.upcast_ref::<gtk::Widget>().as_ptr() as *mut gtk::ffi::GtkAccessible;
@@ -90,6 +99,7 @@ pub fn nameless(window: &gtk::ApplicationWindow) -> Vec<String> {
             || widget.is::<gtk::Scale>()
             || widget.is::<gtk::ListBoxRow>()
             || widget.is::<gtk::ListBox>()
+            || widget.is::<gtk::ListView>()
             || widget.is::<gtk::ScrolledWindow>()
             || widget.is::<gtk::Switch>()
             || widget.is::<gtk::CheckButton>()

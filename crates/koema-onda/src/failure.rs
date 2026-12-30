@@ -4,9 +4,9 @@
 //! translates into the language of the session).
 
 use std::{
-    io::Read,
+    io::{ErrorKind, Read},
     path::Path,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -29,7 +29,9 @@ pub enum Failure {
     Unsupported(Option<String>),
     /// What it names is on the internet, and Onda plays what is here.
     Elsewhere,
-    /// The file cannot be read: it is gone, or the person may not open it.
+    /// The file is not there now: it is gone, or its disk is not plugged in.
+    Missing,
+    /// The file cannot be read: the person may not open it, or its disk fails.
     Unreadable,
     /// The file opens but its content is wrong or cut short.
     Damaged,
@@ -51,7 +53,7 @@ impl Failure {
             Failure::Elsewhere => gettext(
                 "este arquivo aponta para um endereço da internet, e o Onda só toca o que está neste computador",
             ),
-            Failure::Unreadable => gettext("não foi possível ler o arquivo"),
+            Failure::Missing | Failure::Unreadable => gettext("não foi possível ler o arquivo"),
             Failure::Damaged => gettext("o arquivo está danificado ou incompleto"),
             Failure::PastEnd => gettext("a folha põe esta música depois do fim do arquivo de som"),
             Failure::Other => gettext("não foi possível abrir o arquivo"),
@@ -83,7 +85,7 @@ fn readable(path: &Path) -> bool {
 /// kind of its answer.
 pub fn diagnose(path: &Path) -> Failure {
     if !readable(path) {
-        return Failure::Unreadable;
+        return not_read(path);
     }
     if std::fs::metadata(path).is_ok_and(|meta| meta.len() == 0) {
         return Failure::Damaged;
@@ -96,11 +98,17 @@ pub fn diagnose(path: &Path) -> Failure {
 /// that reads well and still failed (the sink could not open, a fault in the middle) is `Other`,
 /// because the player gives only a sentence, not the kind.
 pub fn at_playback(path: &Path) -> Failure {
-    if readable(path) {
-        ask(path)
-    } else {
-        Failure::Unreadable
-    }
+    if readable(path) { ask(path) } else { not_read(path) }
+}
+
+fn not_read(path: &Path) -> Failure {
+    absent(path).map_or(Failure::Unreadable, |_| Failure::Missing)
+}
+
+/// What the system says of a file that is not there; none of one that is, or of which that is not known.
+pub(crate) fn absent(path: &Path) -> Option<String> {
+    let error = path.metadata().err()?;
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory).then(|| error.to_string())
 }
 
 /// The kind of failure of a track that does not play (`None` for one that does): what the track
@@ -144,9 +152,9 @@ fn ask_gstreamer(path: &Path, only_points: &mut bool) -> Option<Failure> {
         .ok()?;
     playbin.set_property_from_str("flags", "audio+video");
     onda_exclusivo::hold_early_sound(&playbin);
-    let elsewhere = onda_exclusivo::open_only(&playbin, Arc::new(Mutex::new(uri.to_string())));
+    let opening = onda_exclusivo::open_only(&playbin, Arc::new(Mutex::new(uri.to_string())));
     let bus = playbin.bus()?;
-    let _ = playbin.set_state(gst::State::Paused);
+    let _ = opening.open(&playbin, gst::State::Paused);
     let mut missing: Option<String> = None;
     let found = loop {
         let Some(message) = bus.timed_pop_filtered(
@@ -184,7 +192,7 @@ fn ask_gstreamer(path: &Path, only_points: &mut bool) -> Option<Failure> {
                         name.contains("decodebin") || name.contains("typefind")
                     });
                 // it has no sound of its own, only where another file is
-                if elsewhere.load(Ordering::Relaxed) {
+                if opening.refused() {
                     *only_points = true;
                     break Some(Failure::Unsupported(None));
                 }

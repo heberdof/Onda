@@ -18,7 +18,7 @@ mod player;
 pub mod reserve;
 mod seek;
 
-pub use decode::{Decoder, decoder_elements, format_of_caps, hold_early_sound, init, open_only};
+pub use decode::{Decoder, Opening, decoder_elements, format_of_caps, hold_early_sound, init, open_only};
 pub use device::{
     AlsaOutput, DeviceError, DeviceErrorKind, Kind, Listed, Output, Sink, Stopped, Written, card_by_id,
     card_of, hw_name, list_playback_devices,

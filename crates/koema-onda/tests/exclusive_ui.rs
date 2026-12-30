@@ -8,7 +8,10 @@ mod names;
 mod widgets;
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -21,16 +24,19 @@ use koema_onda::{
     look::Look,
     mpris::{self, Hooks, Service},
     player::{Button, Player, State},
+    signal::Signal,
     track::Track,
-    ui::{Page, Ui},
+    ui::{self, Page, Ui},
 };
 use names::has_label;
-use onda_exclusivo::{Capabilities, DeviceError, DeviceFormat, Output, Sample, Sink, Written};
+use onda_exclusivo::{
+    Capabilities, DeviceError, DeviceErrorKind, DeviceFormat, Output, Sample, Sink, Written,
+};
 
 /// A device that keeps what it is given, and takes 16 bits at 44.1 and 48 kHz. While the second lock is
-/// held it does not answer what it takes: a slow device.
+/// held it does not answer what it takes: a slow device. While the last is true it is unplugged.
 #[derive(Clone, Default)]
-struct Device(Arc<Mutex<Vec<u8>>>, Arc<Mutex<()>>);
+struct Device(Arc<Mutex<Vec<u8>>>, Arc<Mutex<()>>, Arc<AtomicBool>);
 
 struct Writes(Device);
 
@@ -46,6 +52,9 @@ impl Output for Device {
     }
 
     fn open(&mut self, _: DeviceFormat) -> Result<Box<dyn Sink>, DeviceError> {
+        if self.2.load(Ordering::Relaxed) {
+            return Err(DeviceError::new(DeviceErrorKind::Gone, "unplugged"));
+        }
         Ok(Box::new(Writes(self.clone())))
     }
 }
@@ -53,6 +62,9 @@ impl Output for Device {
 impl Sink for Writes {
     fn write(&mut self, frames: &[u8]) -> Result<Written, DeviceError> {
         std::thread::sleep(Duration::from_millis(15));
+        if (self.0).2.load(Ordering::Relaxed) {
+            return Err(DeviceError::new(DeviceErrorKind::Gone, "unplugged"));
+        }
         (self.0).0.lock().unwrap().extend_from_slice(frames);
         Ok(Written {
             frames: frames.len() / 4,
@@ -316,16 +328,57 @@ fn the_button_the_warning_the_sinal_and_what_the_mode_takes_away_are_on_the_scre
         "the bar moved the sound: {before} to {at}"
     );
 
-    // turned off, by the other option of the settings: the shared mode, the volume back, no dot, the marks gone
-    choose_shared(&ui);
+    // the cable pulled and put back: what is said of it goes when the music comes back, each time
+    for pull in 1..=2 {
+        device.2.store(true, Ordering::Relaxed);
+        wait(&context, 20, "the device is gone", || {
+            player.state() == State::Paused
+        });
+        let said = ui.fila.notice_text();
+        assert!(said.contains("O aparelho foi perdido"), "pull {pull}: {said}");
+        // asked to play with the cable still out: the message does not go and come back
+        player.play();
+        assert_eq!(player.state(), State::Playing);
+        wait(&context, 20, "the device does not open", || {
+            assert!(!ui.fila.notice_text().is_empty(), "pull {pull}: nothing is said");
+            player.state() != State::Playing
+        });
+        let said = ui.fila.notice_text();
+        assert!(
+            said.contains("Não foi possível abrir o aparelho"),
+            "pull {pull}: {said}"
+        );
+        device.2.store(false, Ordering::Relaxed);
+        player.play();
+        wait(&context, 20, "the music comes back", || {
+            player.signal() != Signal::Off
+        });
+        let said = ui.fila.notice_text();
+        assert!(!said.contains("aparelho"), "pull {pull}: {said}");
+    }
+    // pulled again, and the person goes on in the shared mode: it is over there too
+    device.2.store(true, Ordering::Relaxed);
+    wait(&context, 20, "the device is gone", || {
+        player.state() == State::Paused
+    });
+    assert!(ui.fila.notice_text().contains("O aparelho foi perdido"));
+
+    // turned off, by the other option of the settings (as a screen reader does it): the shared mode, the volume back,
+    // no dot, the marks gone
+    ui.settings
+        .shared
+        .activate_action(&format!("onda.{}", ui::press_name()), None)
+        .expect("a screen reader has something to do on it");
     assert_eq!(player.exclusive_button(), Button::Off);
     assert!(ui.bar.volume.is_sensitive());
     assert!(!ui.bar.signal.is_visible());
     assert!(ui.settings.shared.is_active());
     assert!(player.tracks()[0].refusal.is_none());
+    player.play();
     wait(&context, 20, "the shared sink plays it", || {
         shared.frames() > 1000
     });
+    assert_eq!(ui.fila.notice_text(), "");
     // at every change of track the slider is measured for the new one before anything else happens (the
     // loop does not turn here): a click then goes where it falls in the track that plays, not where it
     // would in the one before, longer or shorter

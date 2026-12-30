@@ -65,6 +65,7 @@ fn the_video_takes_the_window_and_gives_it_back_with_controls_that_come_and_go()
 
     // music, then a video, then music: the window follows
     ui.open_paths(&[a.clone(), clip.clone(), b.clone()], true);
+    wait_opened(&ui);
     wait(&context, 20, "the files are read", || {
         pump(&context, 50);
         player

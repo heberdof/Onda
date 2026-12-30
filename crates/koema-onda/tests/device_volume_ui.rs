@@ -214,7 +214,7 @@ fn the_slider_is_the_devices_volume_when_it_has_a_control_and_greyed_out_when_it
     shoot(
         &ui.window,
         &context,
-        &out.join("onda-391-01-com-controle-escuro.png"),
+        &out.join("volume-do-aparelho-01-com-controle-escuro.png"),
     );
 
     // the person moves it: the device moves, in its own steps, and the program's volume stays
@@ -250,7 +250,7 @@ fn the_slider_is_the_devices_volume_when_it_has_a_control_and_greyed_out_when_it
     shoot(
         &ui.window,
         &context,
-        &out.join("onda-391-02-com-controle-claro.png"),
+        &out.join("volume-do-aparelho-02-com-controle-claro.png"),
     );
     light.stop();
     ui.window.destroy();
@@ -270,7 +270,7 @@ fn the_slider_is_the_devices_volume_when_it_has_a_control_and_greyed_out_when_it
         shoot(
             &ui.window,
             &context,
-            &out.join(format!("onda-391-03-sem-controle-{name}.png")),
+            &out.join(format!("volume-do-aparelho-03-sem-controle-{name}.png")),
         );
         without.stop();
         ui.window.destroy();

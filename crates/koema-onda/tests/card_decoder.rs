@@ -34,6 +34,7 @@ fn which_decoder_is_plugged_and_which_memory_reaches_the_sink() {
     let path = path_in(&dir, "clip.mp4");
     make_video(&path, VIDEO_FORMATS[0], 4.0, true);
     ui.open_paths(&[path], true);
+    wait_opened(&ui);
     wait(&context, 30, "a frame reaches the sink of the window", || {
         pump(&context, 50);
         ui.video.picture_size().is_some()

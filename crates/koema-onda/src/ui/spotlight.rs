@@ -22,13 +22,6 @@ fn motion() -> bool {
     gtk::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations())
 }
 
-/// Where the light is: the pointer's place across, and the row it is on.
-#[derive(Clone, Copy)]
-struct Lit {
-    x: f64,
-    row: (f64, f64, f64, f64),
-}
-
 /// The glow as a cairo picture.
 fn glow_surface(colour: (f32, f32, f32)) -> Option<gtk::cairo::ImageSurface> {
     let side = REACH * 2;
@@ -47,31 +40,39 @@ fn glow_surface(colour: (f32, f32, f32)) -> Option<gtk::cairo::ImageSurface> {
     Some(surface)
 }
 
-/// `list` with the light over its rows.
-pub fn over(list: &gtk::ListBox) -> gtk::Overlay {
+/// The row of `list` that is at a place of `above`, and where it is there.
+fn row_at(list: &gtk::ListView, above: &impl IsA<gtk::Widget>, x: f64, y: f64) -> Option<graphene::Rect> {
+    let at = above.compute_point(list, &graphene::Point::new(x as f32, y as f32))?;
+    let mut row = list.pick(at.x().into(), at.y().into(), gtk::PickFlags::DEFAULT)?;
+    while row.parent()? != *list {
+        row = row.parent()?;
+    }
+    row.compute_bounds(above)
+}
+
+/// `card`, which scrolls `list`, with the light over the rows.
+pub fn over(card: &gtk::ScrolledWindow, list: &gtk::ListView) -> gtk::Overlay {
     let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(list));
+    overlay.set_child(Some(card));
     let light = gtk::DrawingArea::new();
     light.add_css_class("luz");
     light.set_can_target(false);
     light.set_can_focus(false);
     overlay.add_overlay(&light);
-    let lit: Rc<Cell<Option<Lit>>> = Rc::default();
+    // where the pointer is; the row under it is looked for when the light is drawn, as the list may have moved
+    let lit: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
     // the glow, worked out once for its colour (see [`super::dither`]): its noise keeps it from rings
     let made: Rc<RefCell<Option<([u32; 3], gtk::cairo::ImageSurface)>>> = Rc::default();
     {
-        let lit = lit.clone();
+        let (lit, list) = (lit.clone(), list.clone());
         light.set_draw_func(move |area, cr, _, _| {
-            let Some(Lit {
-                x,
-                row: (left, top, width, height),
-            }) = lit.get()
-            else {
+            let Some((x, y)) = lit.get().filter(|_| motion()) else {
                 return;
             };
-            if !motion() {
+            let Some(row) = row_at(&list, area, x, y) else {
                 return;
-            }
+            };
+            let [left, top, width, height] = [row.x(), row.y(), row.width(), row.height()].map(f64::from);
             // the row's rounded shape: the light never leaves it
             let (right, bottom) = (left + width, top + height);
             let r = CORNER.min(height / 2.0);
@@ -114,22 +115,16 @@ pub fn over(list: &gtk::ListBox) -> gtk::Overlay {
     }
     let pointer = gtk::EventControllerMotion::new();
     {
-        let (lit, light, list, overlay) = (lit.clone(), light.clone(), list.clone(), overlay.clone());
+        let (lit, light) = (lit.clone(), light.clone());
         pointer.connect_motion(move |_, x, y| {
-            let row = list
-                .row_at_y(y as i32)
-                .and_then(|row| row.compute_bounds(&overlay))
-                .map(|b: graphene::Rect| {
-                    (
-                        f64::from(b.x()),
-                        f64::from(b.y()),
-                        f64::from(b.width()),
-                        f64::from(b.height()),
-                    )
-                });
-            lit.set(row.map(|row| Lit { x, row }));
+            lit.set(Some((x, y)));
             light.queue_draw();
         });
+    }
+    {
+        let light = light.clone();
+        card.vadjustment()
+            .connect_value_changed(move |_| light.queue_draw());
     }
     {
         let (lit, light) = (lit.clone(), light.clone());

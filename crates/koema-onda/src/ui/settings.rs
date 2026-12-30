@@ -24,6 +24,7 @@ use crate::{
 #[derive(Clone)]
 pub struct SettingsPage {
     pub root: gtk::ScrolledWindow,
+    body: gtk::Box,
     /// The output mode, a group of two radio buttons: the shared mode and the exclusive mode.
     pub shared: gtk::CheckButton,
     pub exclusive: gtk::CheckButton,
@@ -92,6 +93,7 @@ impl SettingsPage {
             text.append(note);
             check.set_child(Some(&text));
             check.update_property(&[gtk::accessible::Property::Label(&name)]);
+            super::let_a_reader_press(&check);
             check
         };
         let shared_note = gtk::Label::new(Some(&gettext(
@@ -170,6 +172,7 @@ impl SettingsPage {
             .build();
         let page = Self {
             root,
+            body,
             shared,
             exclusive,
             exclusive_note,
@@ -245,6 +248,11 @@ impl SettingsPage {
             .update_property(&[gtk::accessible::Property::Description(
                 &self.exclusive_note.text(),
             )]);
+    }
+
+    /// Puts one more section at the end of the page.
+    pub fn append(&self, section: &impl IsA<gtk::Widget>) {
+        self.body.append(section);
     }
 
     /// The page is shown: the lister is asked now, and the list drawn from its answer.
@@ -335,6 +343,10 @@ impl SettingsPage {
             }
             (None, false) => String::new(),
         };
+        // (the page is drawn again at each change, and says it once)
+        if self.message.text() != text {
+            super::announce(&self.root, &text);
+        }
         self.message.set_text(&text);
         self.message.set_visible(!text.is_empty());
     }
@@ -386,6 +398,7 @@ impl SettingsPage {
                 gtk::accessible::Property::Description(&info),
             ]);
             check.set_active(row.chosen);
+            super::let_a_reader_press(&check);
             let this = self.clone();
             let device = row.name.clone();
             check.connect_toggled(move |check| {
@@ -432,19 +445,22 @@ impl SettingsPage {
     }
 
     fn took(&self, result: Result<Choice, SaveError>) {
-        *self.failure.borrow_mut() = result.err().map(|error| match error {
-            SaveError::Unreadable => gettext(
-                "O arquivo de configurações do Onda tem um erro e não foi mexido. Corrija ou apague o arquivo onda/config.toml e escolha de novo.",
-            ),
-            SaveError::NoFolder => {
-                gettext("O Onda não sabe onde guardar as configurações. Nada mudou.")
-            }
-            SaveError::Write(why) => fill(
-                gettext("Não foi possível gravar a escolha ({}). Nada mudou."),
-                &[&why.to_string()],
-            ),
-        });
+        *self.failure.borrow_mut() = result.err().map(not_saved);
         // what the player says is what is on the page: a choice that was not written is taken back
         self.show_state();
+    }
+}
+
+/// Why a choice was not written in the settings file.
+pub(super) fn not_saved(error: SaveError) -> String {
+    match error {
+        SaveError::Unreadable => gettext(
+            "O arquivo de configurações do Onda tem um erro e não foi mexido. Corrija ou apague o arquivo onda/config.toml e escolha de novo.",
+        ),
+        SaveError::NoFolder => gettext("O Onda não sabe onde guardar as configurações. Nada mudou."),
+        SaveError::Write(why) => fill(
+            gettext("Não foi possível gravar a escolha ({}). Nada mudou."),
+            &[&why.to_string()],
+        ),
     }
 }

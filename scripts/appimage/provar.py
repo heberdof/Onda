@@ -1,14 +1,17 @@
 # The proof itself: provar.sh runs it inside the sandbox. The program is seen as a person sees it: by what it says
 # to the desktop's media controls, and by the words of its window, as the screen reader gets them.
+import contextlib
 import glob
 import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import wave
 
 APP = "/tmp/onda.AppImage"
 SECONDS = 3
@@ -121,7 +124,9 @@ class Onda:
 
     count = 0
 
-    def __init__(self, path):
+    def __init__(self, path, empty=False):
+        if empty:  # the Fila is kept from one start to the next: these points look at the rows of one file alone
+            shutil.rmtree(os.path.expanduser("~/.local/share/onda"), ignore_errors=True)
         Onda.count += 1
         self.log = f"/tmp/onda-{Onda.count}.log"
         told = dict(os.environ, GST_DEBUG="GST_REGISTRY:5", GST_DEBUG_NO_COLOR="1",
@@ -160,6 +165,63 @@ sources = glob.glob("/tmp/squashfs-root/usr/share/licenses/koema-onda/crates/gst
 text = open(sources[0]).read().strip() if sources else ""
 point("https://" in text, f"where the source of the MPL part is: {' '.join(text.split()) or 'no such file inside'}")
 
+# (3.45.3: the oldest SQLite the crate that Onda uses asks for)
+sqlite = re.search(r"^SQLite ((\d+)\.(\d+)\.(\d+))$", said, re.M)
+point(sqlite is not None and tuple(map(int, sqlite.groups()[1:])) >= (3, 45, 3),
+      f"the SQLite in use: {sqlite[1] if sqlite else 'the program does not say'}")
+subprocess.run([APP, "--appimage-extract", "usr/bin/koema-onda"], cwd="/tmp", stdout=subprocess.DEVNULL)
+asks = re.findall(r"\(NEEDED\).*\[(.+)\]", subprocess.run(
+    ["readelf", "-d", "/tmp/squashfs-root/usr/bin/koema-onda"], capture_output=True, text=True).stdout)
+# (GTK is always asked for: with no line for it, nothing was read)
+point(any(lib.startswith("libgtk-4") for lib in asks) and not any("sqlite" in lib for lib in asks),
+      f"SQLite is built into the program, which asks for {len(asks)} libraries: "
+      + (", ".join(lib for lib in asks if "sqlite" in lib) or "none of them SQLite" if asks else "nothing was read"))
+licence = "/tmp/squashfs-root/usr/share/licenses/sqlite/LICENSE"
+text = open(licence).read().strip() if os.path.exists(licence) else ""
+point(sqlite is not None and f"SQLite {sqlite[1]}," in text and "public domain" in text,
+      f"the licence of SQLite: {text or 'no such file inside'}")
+
+# --- the library: made in the first start, and the same one opened in the next. Before every other start: the program
+# opens the library in each one, also with no folder of music
+LIBRARY = "/tmp/home/.local/share/onda/library.db"
+
+
+def library():
+    """The songs in the library, in the order they came: the number and the moment each got there, and its name; None
+    with no library yet."""
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{LIBRARY}?mode=ro", uri=True, timeout=2)) as db:
+            return [(number, added, os.fsdecode(path).rsplit("/", 1)[1])
+                    for number, added, path in db.execute("SELECT id, added, path FROM files ORDER BY id")]
+    except sqlite3.Error:
+        return None
+
+
+def waveform(path):
+    with wave.open(path, "wb") as f:
+        f.setparams((1, 2, 8000, 0, "NONE", ""))
+        f.writeframes(b"\1\0" * 8000)
+
+
+os.makedirs("/tmp/home/Music")
+os.makedirs("/tmp/home/.config", exist_ok=True)
+with open("/tmp/home/.config/user-dirs.dirs", "w") as f:
+    f.write('XDG_MUSIC_DIR="$HOME/Music"\n')
+seen = []
+before = os.path.exists(LIBRARY)
+for song in ["one.wav", "two.wav"]:
+    waveform(f"/tmp/home/Music/{song}")
+    with Onda("/tmp/home/Music/one.wav") as onda:
+        wait(40, lambda: song in [row[-1] for row in library() or []])
+        seen.append((library(), os.path.exists(LIBRARY) and os.stat(LIBRARY).st_ino))
+        words = onda.last_words()
+(first, made), (second, opened) = seen
+point(not before and [row[-1] for row in first or []] == ["one.wav"],
+      f"the first start makes the library{', but one was there before' if before else ''}: {first}"
+      + ("" if first else f"\n{words}"))
+point(bool(first) and second[:-1] == first and second[-1][-1] == "two.wav" and made == opened,
+      f"the next start opens the same one, and adds to it: {second}" + ("" if second else f"\n{words}"))
+
 # --- it plays, from the first moment to the last
 SONGS = [
     ("MP3", "song.mp3", ["lamemp3enc"], ""),
@@ -181,7 +243,7 @@ for kind, file, encoders, wrap in SONGS:
     if made.returncode or not os.path.getsize(path):
         skip(f"{kind}: {has[0]} did not make the song: {made.stderr.strip()[-200:]}")
         continue
-    with Onda(path) as onda:
+    with Onda(path, empty=True) as onda:
         began = wait(60, lambda: media("PlaybackStatus") == "Playing" and time.monotonic())
         reached = 0
         while began and media("PlaybackStatus") == "Playing" and time.monotonic() < began + 30:
@@ -264,7 +326,7 @@ for kind, file, content in HOSTILE:
     with open(f"/tmp/{file}", "wb") as f:
         f.write(content)
     asked.clear()
-    with Onda(f"/tmp/{file}") as onda:
+    with Onda(f"/tmp/{file}", empty=True) as onda:
         refused = wait(40, lambda: next((row for row in rows() if "Não toca" in row), None))
         time.sleep(2)  # for a request that comes late
         point(bool(refused) and not asked,

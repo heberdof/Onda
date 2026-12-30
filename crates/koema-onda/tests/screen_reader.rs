@@ -145,6 +145,7 @@ fn every_control_has_a_name_in_the_language_in_use_and_the_fila_says_what_it_hol
 
         // queued: one plays, one does not
         ui.open_paths(&[one.clone(), two.clone(), bad.clone()], true);
+        wait_opened(&ui);
         wait(&context, 20, "the files are read and one plays", || {
             pump(&context, 100);
             let tracks = player.tracks();
@@ -165,11 +166,11 @@ fn every_control_has_a_name_in_the_language_in_use_and_the_fila_says_what_it_hol
             "{}. {playing}",
             say("Fila, {}.").replace("{}", &counted).trim_end_matches('.')
         );
-        let rows: Vec<gtk::Widget> = all_widgets(&ui.window)
-            .into_iter()
-            .filter(|w| w.is::<gtk::ListBoxRow>() && w.ancestor(gtk::ScrolledWindow::static_type()).is_some())
+        let rows: Vec<gtk::Widget> = fila_lines(&ui.window)
+            .iter()
+            .map(|line| line.parent().unwrap())
             .collect();
-        assert_eq!(rows.len(), 3, "{lang}");
+        assert_eq!((rows.len(), fila_length(&ui.window)), (3, 3), "{lang}");
         let list = rows[0].parent().unwrap();
         assert!(
             has_label(&list, &list_name),
@@ -190,6 +191,7 @@ fn every_control_has_a_name_in_the_language_in_use_and_the_fila_says_what_it_hol
         );
         // what a row shows is in its name: its pieces are not read again, one by one
         for row in &rows {
+            assert!(!is_selectable(row), "{lang}: a track is played, not selected");
             let pieces: Vec<gtk::Widget> = {
                 let mut found = Vec::new();
                 walk(row, &mut found);
@@ -281,7 +283,7 @@ fn every_control_has_a_name_in_the_language_in_use_and_the_fila_says_what_it_hol
         let detail = say("Detalhe técnico: {}").replace("{}", &technical);
         let notice = all_widgets(&ui.window)
             .into_iter()
-            .find(|w| w.has_css_class("mensagem"))
+            .find(|w| w.has_css_class("mensagem") && !w.has_css_class("calma"))
             .expect("the message");
         assert_eq!(notice.tooltip_text().as_deref(), Some(detail.as_str()), "{lang}");
         assert!(
@@ -298,13 +300,17 @@ fn every_control_has_a_name_in_the_language_in_use_and_the_fila_says_what_it_hol
             said.starts_with(say("Não toca: {}").trim_end_matches("{}")),
             "{lang}: {said}"
         );
-        let row = line.ancestor(gtk::ListBoxRow::static_type()).unwrap();
+        let mut row = line.parent().unwrap();
+        while !row.has_css_class("faixa") {
+            row = row.parent().unwrap();
+        }
         assert_eq!(
             row.tooltip_text(),
             Some(format!("{said}\n{detail}").into()),
             "{lang}"
         );
         // the row's name has the sentence: it is not read a second time
+        let row = row.parent().unwrap();
         assert!(has_description(&row, &detail), "{lang}: the row's description");
 
         // the position says the time, not a number of seconds

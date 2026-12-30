@@ -41,6 +41,7 @@ fn scene(app: &gtk::Application, look: &Look, size: (i32, i32)) -> (Ui, glib::Ma
 fn failure_picture(app: &gtk::Application, file: &Path, name: &str, expect: &str) {
     let (ui, context) = scene(app, &Look::new(true), (1000, 600));
     ui.open_paths(&[file.to_owned()], false);
+    wait_opened(&ui);
     wait(&context, 20, "the file is read", || {
         pump(&context, 100);
         ui.player.tracks().last().is_some_and(|t| t.problem.is_some())

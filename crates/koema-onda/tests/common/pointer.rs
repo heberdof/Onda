@@ -27,6 +27,23 @@ pub struct Pointer {
     windows: Arc<Mutex<Vec<Shown>>>,
 }
 
+/// What the pointer does in a place.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub enum Does {
+    Enters,
+    Moves,
+    Presses,
+    /// It is a finger.
+    Touches,
+    /// The wheel, by one click.
+    Turns {
+        down: bool,
+    },
+}
+
+// each test uses what it needs of it
+#[allow(dead_code)]
 impl Pointer {
     pub fn new(display: &Broadway) -> Self {
         let mut door = TcpStream::connect(("127.0.0.1", display.port)).unwrap();
@@ -57,6 +74,105 @@ impl Pointer {
     /// Makes the display this large; no window is larger than it.
     pub fn resize(&self, width: u32, height: u32) {
         send(&mut self.door.lock().unwrap(), &[12, 0, 0, width, height, 1]);
+    }
+
+    /// Clicks in the middle of `widget`, in the last window opened or in the first, at `time` (milliseconds of the
+    /// display's clock).
+    pub fn click(&self, widget: &impl IsA<gtk::Widget>, last: bool, time: u32) {
+        let native = widget.native().unwrap();
+        let place = widget.compute_bounds(&native).unwrap();
+        let (dx, dy) = native.surface_transform();
+        let x = (f64::from(place.x() + place.width() / 2.0) + dx) as u32;
+        let y = (f64::from(place.y() + place.height() / 2.0) + dy) as u32;
+        let window = {
+            let windows = self.windows.lock().unwrap();
+            let mut shown = windows.iter().filter(|window| window.shown);
+            *if last { shown.next_back() } else { shown.next() }.expect("a window is shown")
+        };
+        let (number, left, top) = (window.number, window.left + x, window.top + y);
+        // enter, move, press and let go: each says the time, the place and the buttons held
+        const HELD: u32 = 1 << 8;
+        let mut door = self.door.lock().unwrap();
+        for (what, time, held, more) in [
+            (0, time, 0, Some(0)),
+            (2, time, 0, None),
+            (3, time, 0, Some(1)),
+            (4, time + 10, HELD, Some(1)),
+        ] {
+            let mut words = vec![what, 0, time, number, number, left, top, x, y, held];
+            words.extend(more);
+            send(&mut door, &words);
+        }
+    }
+
+    /// Goes to this place of `widget`, in the last window opened or in the first, at `time`, and does there what is asked.
+    pub fn at(&self, widget: &impl IsA<gtk::Widget>, (x, y): (f32, f32), last: bool, time: u32, does: Does) {
+        let native = widget.native().unwrap();
+        let place = widget.compute_bounds(&native).unwrap();
+        let (dx, dy) = native.surface_transform();
+        let x = (f64::from(place.x() + x) + dx) as u32;
+        let y = (f64::from(place.y() + y) + dy) as u32;
+        let window = {
+            let windows = self.windows.lock().unwrap();
+            let mut shown = windows.iter().filter(|window| window.shown);
+            *if last { shown.next_back() } else { shown.next() }.expect("a window is shown")
+        };
+        if let Does::Touches = does {
+            // the finger comes and goes: each says the time, the window, the finger and the places
+            let mut door = self.door.lock().unwrap();
+            for (what, at) in [(0, time), (2, time + 10)] {
+                let (left, top) = (window.left + x, window.top + y);
+                let words = [5, 0, at, what, window.number, time, 1, left, top, x, y, 0];
+                send(&mut door, &words);
+            }
+            return;
+        }
+        const HELD: u32 = 1 << 8;
+        let all: &[(u32, u32, u32, Option<u32>)] = match does {
+            Does::Touches => &[],
+            Does::Enters => &[(0, time, 0, Some(0))],
+            Does::Moves => &[(2, time, 0, None)],
+            Does::Turns { down } => &[
+                (0, time, 0, Some(0)),
+                (2, time, 0, None),
+                (6, time, 0, Some(u32::from(down))),
+            ],
+            Does::Presses => &[
+                (2, time, 0, None),
+                (3, time, 0, Some(1)),
+                (4, time + 10, HELD, Some(1)),
+            ],
+        };
+        let mut door = self.door.lock().unwrap();
+        for &(what, time, held, more) in all {
+            let number = window.number;
+            let (left, top) = (window.left + x, window.top + y);
+            let mut words = vec![what, 0, time, number, number, left, top, x, y, held];
+            words.extend(more);
+            send(&mut door, &words);
+        }
+    }
+
+    /// Turns the wheel by one click over the middle of `widget`, in the last window opened, at `time`.
+    pub fn wheel(&self, widget: &impl IsA<gtk::Widget>, down: bool, time: u32) {
+        let (width, height) = (widget.width() as f32, widget.height() as f32);
+        self.at(
+            widget,
+            (width / 2.0, height / 2.0),
+            true,
+            time,
+            Does::Turns { down },
+        );
+    }
+
+    /// Presses a key, by its number in GTK, or lets it go. It goes to the window that has the keyboard.
+    pub fn key(&self, key: gtk::gdk::Key, down: bool, time: u32) {
+        use gtk::glib::translate::IntoGlib;
+        let what = if down { 7 } else { 8 };
+        send(
+            &mut self.door.lock().unwrap(),
+            &[what, 0, time, key.into_glib(), 0],
+        );
     }
 
     /// Goes to the place (`x`, `y`) of `widget`, in the first window that was opened.

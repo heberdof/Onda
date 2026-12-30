@@ -11,7 +11,7 @@ use std::{
     cell::RefCell,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -21,6 +21,7 @@ use gstreamer::prelude::*;
 use koema_onda::{
     config::Settings,
     failure::Failure,
+    library::KeptFila,
     opener::Opener,
     player::{Button, Choice, Event, Notice, OnRefusal, Player, Repeat, State},
     signal::Signal,
@@ -108,6 +109,10 @@ struct Device {
     gone_after: Option<u64>,
     cannot_open: bool,
     dies: bool,
+    /// The sound the device keeps before it plays it, in frames: what is heard comes that much after what is written.
+    holds: u64,
+    /// How many bytes it takes before it waits to be told of more.
+    room: Option<Arc<(Mutex<usize>, Condvar)>>,
 }
 
 fn caps() -> Capabilities {
@@ -128,6 +133,8 @@ impl Device {
             probe: None,
             underrun_at_write: None,
             gone_after: None,
+            holds: 0,
+            room: None,
             cannot_open: false,
             dies: false,
         }
@@ -135,6 +142,11 @@ impl Device {
 
     fn slow(mut self) -> Device {
         self.delay = Duration::from_millis(15);
+        self
+    }
+
+    fn waiting(mut self) -> Device {
+        self.room = Some(Arc::default());
         self
     }
 
@@ -160,6 +172,7 @@ struct DeviceSink {
     frame_bytes: usize,
     writes: usize,
     frames: u64,
+    written_at: Instant,
 }
 
 impl Output for Device {
@@ -197,6 +210,7 @@ impl Output for Device {
             frame_bytes: format.frame_bytes(),
             writes: 0,
             frames: 0,
+            written_at: Instant::now(),
         }))
     }
 }
@@ -204,6 +218,15 @@ impl Output for Device {
 impl Sink for DeviceSink {
     fn write(&mut self, frames: &[u8]) -> Result<Written, DeviceError> {
         std::thread::sleep(self.device.delay);
+        if let Some(room) = &self.device.room {
+            let taken: usize = self.device.received().iter().map(Vec::len).sum();
+            let room = room
+                .1
+                .wait_timeout_while(room.0.lock().unwrap(), Duration::from_secs(20), |room| {
+                    taken + frames.len() >= *room
+                });
+            assert!(!room.unwrap().1.timed_out(), "nobody told the device of more");
+        }
         let mut n = frames.len() / self.frame_bytes;
         if let Some(limit) = self.device.gone_after {
             if self.frames >= limit {
@@ -213,6 +236,7 @@ impl Sink for DeviceSink {
         }
         let underrun = self.device.underrun_at_write == Some(self.writes);
         self.writes += 1;
+        self.written_at = Instant::now();
         self.frames += n as u64;
         self.device
             .seen
@@ -229,7 +253,15 @@ impl Sink for DeviceSink {
         Ok(())
     }
 
+    fn delay(&mut self) -> Result<Option<u64>, DeviceError> {
+        let played = self.written_at.elapsed().as_millis() as u64 * 441 / 10;
+        Ok(Some(self.frames.min(self.device.holds).saturating_sub(played)))
+    }
+
     fn drain(&mut self) -> Result<(), DeviceError> {
+        while self.delay()? != Some(0) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         Ok(())
     }
 
@@ -437,6 +469,39 @@ fn with_no_device_named_the_button_stays_off_and_no_device_is_ever_built() {
         assert_eq!(s.device.openings(), 0);
         assert!(!s.player.waiting_for_confirmation());
         assert!(s.player.volume_applies());
+    });
+}
+
+#[test]
+fn a_file_that_was_cut_gives_the_device_what_it_has_and_the_next_one_follows() {
+    scene(Some("hw:4090"), Device::new(), None, |s| {
+        let paths = [("a.wav", FORMATS[1]), ("b.flac", FORMATS[0])].map(|(name, format)| {
+            let path = path_in(&s.dir, name);
+            make_tone(&path, format, 4.0, 440, "");
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_len(file.metadata().unwrap().len() / 2).unwrap();
+            path
+        });
+        let (last, samples) = s.tone("c.wav", 44100, 1, 3000);
+        s.add(&[&paths[0], &paths[1], &last]);
+        let cut: Vec<_> = s.player.tracks().iter().map(|track| track.cut).collect();
+        assert_eq!(cut, [true, true, false]);
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the Fila ends", || s.saw(|event| matches!(event, Event::Ended)));
+        assert!(
+            !s.saw(|event| matches!(event, Event::Failed(..))),
+            "{:?}",
+            s.events.borrow()
+        );
+        let received = s.device.received();
+        assert_eq!(received.len(), 1, "the device is opened once");
+        let seconds = received[0].len() as f64 / (44100.0 * 4.0);
+        assert!(
+            (4.6..5.2).contains(&seconds),
+            "{seconds} s: both halves and the last"
+        );
+        assert!(received[0].ends_with(&bytes_of(&samples)), "the last one whole");
     });
 }
 
@@ -1170,9 +1235,32 @@ fn tracks_of_the_same_format_keep_their_joint_with_no_gap_and_the_fila_follows()
 }
 
 #[test]
+fn the_device_gets_every_sample_while_the_folders_of_the_library_are_read() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let (a, sa) = s.tone("a.wav", 44100, 4, 2000);
+        let music = path_in(&s.dir, "home/library");
+        std::fs::create_dir_all(&music).unwrap();
+        let model = path_in(&s.dir, "model.flac");
+        make_tone(&model, FORMATS[0], 5.0, 440, "");
+        for at in 0..3000 {
+            std::fs::copy(&model, music.join(format!("{at:04}.flac"))).unwrap();
+        }
+        s.add(&[&a]);
+        s.turn_on_and_confirm();
+        let (data, home) = (path_in(&s.dir, "data"), path_in(&s.dir, "home"));
+        let indexer = koema_onda::indexer::Indexer::start(&data, &home, &[music]);
+        s.player.play();
+        s.wait("the Fila ends", || s.saw(|e| matches!(e, Event::Ended)));
+        assert!(indexer.report().is_none(), "the library was still being read");
+        assert_eq!(s.device.openings(), 1);
+        assert!(s.device.received()[0] == bytes_of(&sa));
+    });
+}
+
+#[test]
 fn music_added_while_it_plays_plays_after_the_ones_the_piece_was_given() {
     scene(Some("test_file"), Device::new().slow(), None, |s| {
-        let (a, _) = s.tone("a.wav", 44100, 2, 2000);
+        let (a, sa) = s.tone("a.wav", 44100, 2, 2000);
         let (b, sb) = s.tone("b.wav", 44100, 1, 6000);
         s.add(&[&a]);
         s.turn_on_and_confirm();
@@ -1182,12 +1270,11 @@ fn music_added_while_it_plays_plays_after_the_ones_the_piece_was_given() {
         });
         s.add(&[&b]);
         s.wait("the Fila ends", || s.saw(|e| matches!(e, Event::Ended)));
-        assert_eq!(
-            s.device.received().last().unwrap(),
-            &bytes_of(&sb),
-            "b played, from its beginning"
+        let whole = [bytes_of(&sa), bytes_of(&sb)].concat();
+        assert!(
+            s.device.received() == [whole],
+            "b played, from its beginning, with no gap after a"
         );
-        assert_eq!(s.device.openings(), 2);
     });
 }
 
@@ -1832,7 +1919,7 @@ fn a_file_with_only_sound_and_a_video_name_plays_on_the_device_and_never_in_the_
         std::fs::rename(&wav, &named_as_video).unwrap();
         s.turn_on_and_confirm();
         let opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
-        opener.open(&[named_as_video]);
+        open(&opener, &[named_as_video]);
         assert!(
             s.player.tracks()[0].video,
             "the name says video until the file is read"
@@ -1861,7 +1948,7 @@ fn a_video_with_a_music_name_never_goes_to_the_device_and_its_picture_arrives() 
         s.player.set_video_sink(&picture);
         s.turn_on_and_confirm();
         let opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
-        opener.open(&[video]);
+        open(&opener, &[video]);
         assert!(
             !s.player.tracks()[0].video,
             "the name says music until the file is read"
@@ -2145,7 +2232,7 @@ fn a_slow_second_look_at_files_that_do_not_play_never_delays_the_track_asked_for
         let opener = Opener::with_look(
             &s.player,
             &s.dir.path().join("cache"),
-            move |text, _| kept.borrow_mut().push(text),
+            move |_, text, _| kept.borrow_mut().push(text),
             move |_| {
                 seen.lock().unwrap().push(Instant::now());
                 std::thread::sleep(Duration::from_millis(1500));
@@ -2154,7 +2241,7 @@ fn a_slow_second_look_at_files_that_do_not_play_never_delays_the_track_asked_for
         );
         let mut files = bad.clone();
         files.push(good);
-        opener.open(&files);
+        open(&opener, &files);
         s.turn_on_and_confirm();
         // the reader is in its first second look when the track is asked for
         s.wait("a second look starts", || !looks.lock().unwrap().is_empty());
@@ -2707,15 +2794,20 @@ fn repeating_the_track_hands_the_piece_the_same_file_again_with_no_gap_and_repea
         s.player.set_repeat(Repeat::Track);
         s.player.play();
         let one = bytes_of(&sa).len();
-        s.wait("three times the first track", || {
-            std::fs::metadata(&files[0]).map_or(0, |m| m.len() as usize) >= 3 * one
+        // the file is written when the device closes, and it does not close by itself: each song that starts says Mode
+        let told = |what: fn(&Event) -> bool| s.events.borrow().iter().filter(|e| what(e)).count();
+        s.wait("the first track many times", || {
+            told(|e| matches!(e, Event::Mode)) >= 80
         });
         s.player.stop();
         let got = std::fs::read(&files[0]).unwrap();
-        assert!(got.len() >= 3 * one);
+        assert!(
+            got.len() > 64 * one,
+            "more than is handed at a time: {}",
+            got.len()
+        );
         assert!(
             got.chunks(one)
-                .take(3)
                 .all(|chunk| chunk == &bytes_of(&sa)[..chunk.len()]),
             "a, a, a"
         );
@@ -2725,10 +2817,11 @@ fn repeating_the_track_hands_the_piece_the_same_file_again_with_no_gap_and_repea
         );
         // the Fila going round: a, b, a, b
         s.player.set_repeat(Repeat::Queue);
+        s.events.borrow_mut().clear();
         s.player.play_index(0);
         let two = one + bytes_of(&sb).len();
         s.wait("two rounds", || {
-            std::fs::metadata(&files[1]).map_or(0, |m| m.len() as usize) >= 2 * two
+            told(|e| matches!(e, Event::Current(Some(1)))) >= 4
         });
         s.player.stop();
         let got = std::fs::read(&files[1]).unwrap();
@@ -2825,4 +2918,816 @@ fn skipping_ten_seconds_moves_the_sound_on_the_device_and_stays_inside_the_track
         s.player.stop();
         assert!(std::fs::read(&files[0]).is_ok_and(|got| got.len() < bytes_of(&sa).len()));
     });
+}
+
+#[test]
+fn a_list_takes_the_place_of_the_fila_on_the_device_and_the_one_before_comes_back_where_it_was() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let [a, b, c] = ["a.wav", "b.wav", "c.wav"].map(|name| s.tone(name, 44100, 20, 5000).0);
+        s.add(&[&a, &b]);
+        s.turn_on_and_confirm();
+        s.player.play_index(1);
+        let plays = |what: &str, place: u64| {
+            s.wait(what, || {
+                let near = place..place + 5_000_000_000;
+                s.player.signal() != Signal::Off && s.player.position().is_some_and(|at| near.contains(&at))
+            });
+        };
+        plays("the second plays", 1);
+        s.player.seek(10_000_000_000);
+        plays("from the middle", 10_000_000_000);
+        let mut other = Track::from_path(&c);
+        koema_onda::probe::fill(&mut other, &s.dir.path().join("cache"));
+        let before = s.player.replace(vec![other], 0);
+        plays("the other list plays", 1);
+        assert_eq!((s.player.len(), s.player.current()), (1, Some(0)));
+        s.player.restore(before);
+        assert_eq!((s.player.len(), s.player.current()), (2, Some(1)));
+        plays("the one before goes on", 10_000_000_000);
+        assert_eq!(s.player.exclusive_button(), Button::On);
+        // in a pause it comes back in a pause
+        s.player.pause();
+        let place = s.player.position();
+        let mut other = Track::from_path(&c);
+        koema_onda::probe::fill(&mut other, &s.dir.path().join("cache"));
+        let before = s.player.replace(vec![other], 0);
+        plays("the other list plays again", 1);
+        s.player.restore(before);
+        assert_eq!((s.player.state(), s.player.position()), (State::Paused, place));
+        s.player.play();
+        plays("it goes on from the pause", place.unwrap());
+        assert_eq!(s.shared.frames(), 0, "nothing went by the shared way");
+    });
+}
+
+/// The songs of the library come to the Fila unread, and only the one that starts and the next are read ahead.
+#[test]
+fn songs_read_while_the_one_before_plays_follow_it_with_no_gap() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let names = ["a.wav", "b.wav", "c.wav"];
+        let made: Vec<_> = (1..)
+            .zip(names)
+            .map(|(at, name)| s.tone(name, 44100, 1, 3000 * at))
+            .collect();
+        s.add_unread(&made.iter().map(|(path, _)| path).collect::<Vec<_>>());
+        s.read_when_asked();
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the first plays", || s.device.openings() == 1);
+        for mut track in s.player.tracks().into_iter().skip(1) {
+            koema_onda::probe::fill(&mut track, &s.dir.path().join("cache"));
+            s.player.update(track.id, |at| *at = track);
+        }
+        s.wait("it ends", || s.player.state() == State::Stopped);
+        assert_eq!(s.device.openings(), 1, "one stream for the three");
+        let whole: Vec<u8> = made.iter().flat_map(|(_, samples)| bytes_of(samples)).collect();
+        assert!(s.device.received() == [whole], "every sample, in order");
+    });
+}
+
+/// Songs as the library gives them to the Fila: their files are not read, and the opener reads them when it must.
+fn of_the_library(paths: &[&PathBuf]) -> Vec<Track> {
+    let song = |path: &&PathBuf| Track {
+        of_library: true,
+        ..Track::from_path(path)
+    };
+    paths.iter().map(song).collect()
+}
+
+/// Songs of `frames` of 44100 Hz, no stretch of them like another, and what the device gets of each: the bytes of the
+/// file after its header.
+fn songs_of(s: &Scene, count: usize, frames: usize) -> (Vec<PathBuf>, Vec<Vec<u8>>) {
+    let mut noise = frames as u32;
+    let song = |at: usize| {
+        let samples: Vec<i16> = (0..frames)
+            .map(|_| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (noise >> 16) as i16 / 8
+            })
+            .collect();
+        let path = path_in(&s.dir, &format!("{at} of {frames}.wav"));
+        write_wav(&path, 44100, &samples);
+        let bytes = std::fs::read(&path).unwrap()[44..].to_vec();
+        (path, bytes)
+    };
+    (0..count).map(song).unzip()
+}
+
+/// Songs of one second.
+fn songs(s: &Scene, count: usize) -> (Vec<PathBuf>, Vec<Vec<u8>>) {
+    songs_of(s, count, 44100)
+}
+
+/// A device that waits for the program, however late it is: it takes the end of a song only when the player was handed
+/// what follows it. `heard` is what it gets of each song of the Fila, in the Fila's order, with the ones still to come.
+fn waits_for_the_program(s: &Scene, heard: &[Vec<u8>]) {
+    let room = s.device.room.clone().expect("a device with a room");
+    let ends: Vec<usize> = heard
+        .iter()
+        .scan(0, |end, song| {
+            *end += song.len();
+            Some(*end)
+        })
+        .collect();
+    let player = s.player.clone();
+    s.player.connect(move |event| {
+        // both are told after the player was handed what is known
+        if !matches!(event, Event::Queue | Event::Mode) {
+            return;
+        }
+        let read = player.tracks().iter().take_while(|track| track.read).count();
+        let known = read.min(player.current().unwrap_or(0) + koema_onda::track::RUN_LIMIT / 2);
+        *room.0.lock().unwrap() = match known {
+            0 => 0,
+            known if known == ends.len() => usize::MAX,
+            known => ends[known - 1],
+        };
+        room.1.notify_all();
+    });
+}
+
+/// The device opened once from the opening `from` on, and got `whole` there: as many bytes, and the same.
+fn assert_one_stream(s: &Scene, from: usize, whole: &[&Vec<u8>], what: &str) {
+    s.wait("the Fila ends", || s.player.state() == State::Stopped);
+    let received = s.device.received();
+    let sizes: Vec<usize> = received[from..].iter().map(Vec::len).collect();
+    let whole: Vec<u8> = whole.iter().flat_map(|song| song.iter().copied()).collect();
+    assert_eq!(
+        sizes,
+        [whole.len()],
+        "{what}: one stream, no sample lost or doubled"
+    );
+    assert!(received[from] == whole, "{what}: every sample in its place");
+}
+
+#[test]
+fn songs_of_the_library_follow_each_other_with_no_gap() {
+    scene(Some("test_file"), Device::new().waiting(), None, |s| {
+        let (paths, heard) = songs(s, 4);
+        waits_for_the_program(s, &heard);
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player.append(of_the_library(&paths.iter().collect::<Vec<_>>()));
+        s.turn_on_and_confirm();
+        s.player.play();
+        assert_one_stream(s, 0, &heard.iter().collect::<Vec<_>>(), "an album");
+        // each once, in order, from its first sample to its last
+        let got = s.device.received().remove(0);
+        for (at, song) in heard.iter().enumerate() {
+            let place = &got[at * song.len()..][..song.len()];
+            assert_eq!(place[..4], song[..4], "the first sample of {at}");
+            assert_eq!(
+                place[song.len() - 4..],
+                song[song.len() - 4..],
+                "the last of {at}"
+            );
+            assert!(place == &song[..], "all of {at}");
+        }
+        let mut told = currents(s);
+        told.dedup();
+        assert_eq!(
+            told,
+            [0, 1, 2, 3, 0],
+            "the Fila followed, and went back to its start"
+        );
+    });
+}
+
+#[test]
+fn a_fila_that_comes_back_does_not_ask_for_the_device_until_the_person_plays() {
+    scene(Some("test_file"), Device::new(), None, |s| {
+        let (paths, heard) = songs_of(s, 2, 44100);
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player.bring_back(KeptFila {
+            tracks: of_the_library(&paths.iter().collect::<Vec<_>>()),
+            current: Some(1),
+            position: 500_000_000,
+            ..KeptFila::default()
+        });
+        assert!(!s.player.exclusive_wanted(), "Onda opens in the shared mode");
+        s.turn_on_and_confirm();
+        pump(&s.context, 700);
+        assert_eq!(s.device.openings(), 0, "paused: the device is not asked for");
+        assert_eq!(s.player.position(), Some(500_000_000));
+        s.player.play();
+        s.wait("the Fila ends", || s.player.state() == State::Stopped);
+        assert_eq!(s.device.openings(), 1);
+        assert!(
+            s.device.received()[0] == heard[1][22050 * 4..],
+            "from its place, to its last sample"
+        );
+    });
+}
+
+#[test]
+fn a_song_added_while_the_last_one_plays_follows_it_with_no_gap() {
+    for of_library in [true, false] {
+        scene(Some("test_file"), Device::new().waiting(), None, |s| {
+            let (paths, heard) = songs(s, 2);
+            waits_for_the_program(s, &heard);
+            let opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+            s.player.append(of_the_library(&[&paths[0]]));
+            s.turn_on_and_confirm();
+            s.player.play();
+            s.wait("the last one plays", || s.device.openings() == 1);
+            if of_library {
+                s.player.append(of_the_library(&[&paths[1]]));
+            } else {
+                // a file, a folder and a list come this way
+                open(&opener, &[paths[1].clone()]);
+            }
+            let what = format!("of the library {of_library}");
+            assert_one_stream(s, 0, &[&heard[0], &heard[1]], &what);
+        });
+    }
+}
+
+/// The piece is handed [`RUN_LIMIT`](koema_onda::track::RUN_LIMIT) songs at a time, and more as it goes on.
+#[test]
+fn a_fila_of_two_hundred_songs_has_no_gap() {
+    scene(Some("test_file"), Device::new().waiting(), None, |s| {
+        let (paths, heard) = songs_of(s, 200, 3000);
+        waits_for_the_program(s, &heard);
+        s.add(&paths.iter().collect::<Vec<_>>());
+        s.turn_on_and_confirm();
+        s.player.play();
+        wait(&s.context, 60, "the Fila ends", || {
+            s.player.state() == State::Stopped
+        });
+        assert_one_stream(s, 0, &heard.iter().collect::<Vec<_>>(), "two hundred songs");
+    });
+}
+
+#[test]
+fn a_fila_that_repeats_goes_round_two_hundred_joints_with_no_gap() {
+    let mut device = Device::new();
+    device.delay = Duration::from_millis(3);
+    scene(Some("test_file"), device, None, |s| {
+        let (paths, heard) = songs_of(s, 3, 3000);
+        s.add(&paths.iter().collect::<Vec<_>>());
+        s.turn_on_and_confirm();
+        s.player.set_repeat(Repeat::Queue);
+        s.player.play();
+        let whole: Vec<u8> = heard.iter().cycle().take(201).flatten().copied().collect();
+        wait(&s.context, 60, "two hundred joints", || {
+            s.device.seen.lock().unwrap().received.first().map_or(0, Vec::len) >= whole.len()
+        });
+        s.player.stop();
+        assert_eq!(s.device.openings(), 1);
+        assert!(s.device.received()[0][..whole.len()] == whole, "round and round");
+    });
+}
+
+#[test]
+fn a_song_of_another_format_read_late_still_has_the_device_opened_for_it() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let (paths, heard) = songs(s, 1);
+        let [b, c] = ["b.wav", "c.wav"].map(|name| {
+            let path = path_in(&s.dir, name);
+            write_pcm(&path, 44100, 2, 24, 44100);
+            path
+        });
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player.append(of_the_library(&[&paths[0], &b, &c]));
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the Fila ends", || s.player.state() == State::Stopped);
+        let seen = s.device.seen.lock().unwrap();
+        let opened: Vec<Sample> = seen.opened.iter().map(|format| format.sample).collect();
+        assert_eq!(opened, [Sample::S16, Sample::S32], "closed and opened, once");
+        assert!(seen.received[0] == heard[0]);
+        assert_eq!(seen.received[1].len(), 2 * 44100 * 8, "both of 24 bits, whole");
+    });
+}
+
+#[test]
+fn after_a_long_pause_the_device_is_opened_again_and_the_album_goes_on_with_no_gap() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let (paths, heard) = songs(s, 3);
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player.append(of_the_library(&paths.iter().collect::<Vec<_>>()));
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("it plays", || s.player.position().is_some_and(|p| p > 50_000_000));
+        s.player.pause();
+        s.wait("the device is given back", || {
+            s.device.log().iter().any(|line| line.starts_with("closed"))
+        });
+        pump(&s.context, 300);
+        assert_eq!(s.device.openings(), 1, "nothing is opened in the pause");
+        s.player.play();
+        s.wait("the Fila ends", || s.player.state() == State::Stopped);
+        let received = s.device.received();
+        assert_eq!(received.len(), 2, "one more opening, for all that was left");
+        let whole = heard.concat();
+        assert!(received[1].len() > 2 * heard[0].len(), "from the first song on");
+        assert!(whole.ends_with(&received[1]), "from its place to the end");
+        assert!(whole.starts_with(&received[0]));
+    });
+}
+
+#[test]
+fn a_device_lost_in_the_second_song_is_not_opened_again_until_the_person_plays() {
+    let mut device = Device::new().slow();
+    device.gone_after = Some(44_100 + 16_000);
+    scene(Some("test_file"), device, None, |s| {
+        let (paths, heard) = songs(s, 2);
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player.append(of_the_library(&paths.iter().collect::<Vec<_>>()));
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the device is lost", || {
+            s.notices().iter().any(|n| matches!(n, Notice::DeviceLost(_)))
+        });
+        assert_eq!(s.player.state(), State::Paused);
+        // a song that arrives then opens nothing
+        s.add(&[&paths[0]]);
+        pump(&s.context, 600);
+        assert_eq!((s.device.openings(), s.player.state()), (1, State::Paused));
+        s.player.play();
+        s.wait("the device is opened again", || s.device.openings() == 2);
+        s.player.stop();
+        assert!(heard.concat().starts_with(&s.device.received()[0]));
+    });
+}
+
+#[test]
+fn a_song_after_one_that_does_not_play_follows_with_no_gap() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let (paths, heard) = songs(s, 2);
+        let bad = path_in(&s.dir, "bad.flac");
+        std::fs::write(&bad, "not sound").unwrap();
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player
+            .append(of_the_library(&[&paths[0], &bad, &bad, &paths[1]]));
+        s.turn_on_and_confirm();
+        s.player.play();
+        assert_one_stream(s, 0, &[&heard[0], &heard[1]], "over two that do not play");
+    });
+}
+
+#[test]
+fn songs_that_another_order_brings_next_follow_with_no_gap() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let (paths, heard) = songs(s, 5);
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player.append(of_the_library(&paths.iter().collect::<Vec<_>>()));
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the first plays", || s.device.openings() == 1);
+        let playing: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(vec![0]));
+        let (kept, player) = (playing.clone(), s.player.clone());
+        s.player.connect(move |event| {
+            if let (Event::Current(Some(at)), State::Playing) = (event, player.state())
+                && kept.borrow().last() != Some(at)
+            {
+                kept.borrow_mut().push(*at);
+            }
+        });
+        s.player.set_shuffle(true);
+        s.wait("the Fila ends", || s.player.state() == State::Stopped);
+        let playing = playing.borrow();
+        assert_eq!(playing.len(), 5, "{playing:?}");
+        let order: Vec<_> = playing.iter().map(|&at| &heard[at]).collect();
+        assert_one_stream(s, 0, &order, &format!("in the order {playing:?}"));
+    });
+}
+
+#[test]
+fn songs_of_a_fila_that_comes_back_follow_each_other_with_no_gap() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let (paths, heard) = songs(s, 3);
+        let opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player.append(of_the_library(&[&paths[0], &paths[1]]));
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the first plays", || s.device.openings() == 1);
+        let before = s.player.replace(of_the_library(&[&paths[2]]), 0);
+        s.wait("the other plays", || s.device.openings() == 2);
+        opener.restore(before);
+        s.wait("the Fila ends", || s.player.state() == State::Stopped);
+        let received = s.device.received();
+        assert_eq!(received.len(), 3, "one stream for all of the Fila that came back");
+        let whole = [&heard[0][..], &heard[1]].concat();
+        assert!(
+            received[2].len() > heard[1].len() && whole.ends_with(&received[2]),
+            "from its place to its end"
+        );
+    });
+}
+
+#[test]
+fn a_song_of_another_rate_read_late_still_has_the_device_opened_for_it() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let (a, a_samples) = s.tone("a.wav", 44100, 1, 3000);
+        let (b, b_samples) = s.tone("b.wav", 48000, 1, 6000);
+        let (c, c_samples) = s.tone("c.wav", 48000, 1, 9000);
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player.append(of_the_library(&[&a, &b, &c]));
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the Fila ends", || s.player.state() == State::Stopped);
+        let rates: Vec<u32> = s
+            .device
+            .seen
+            .lock()
+            .unwrap()
+            .opened
+            .iter()
+            .map(|it| it.rate)
+            .collect();
+        assert_eq!(
+            rates,
+            [44100, 48000],
+            "closed and opened for the other rate, once"
+        );
+        let after = [bytes_of(&b_samples), bytes_of(&c_samples)].concat();
+        assert!(s.device.received() == [bytes_of(&a_samples), after]);
+    });
+}
+
+/// The songs of `got`, by their number in `heard`, all as long as each other: each whole.
+fn songs_in(got: &[u8], heard: &[Vec<u8>]) -> Vec<usize> {
+    got.chunks(heard[0].len())
+        .map(|song| {
+            heard
+                .iter()
+                .position(|it| it == song)
+                .expect("a whole song, from its first sample to its last")
+        })
+        .collect()
+}
+
+#[test]
+fn songs_added_with_the_shuffle_on_in_the_last_moments_of_one_all_play_in_that_round() {
+    for round in 0..4 {
+        let mut device = Device::new().slow();
+        device.holds = 22_050;
+        scene(Some("test_file"), device, None, |s| {
+            let (paths, heard) = songs(s, 3);
+            let (late, late_heard) = songs_of(s, 12, 3000);
+            s.add(&paths.iter().collect::<Vec<_>>());
+            s.turn_on_and_confirm();
+            s.player.set_shuffle(true);
+            s.player.play();
+            // the first still sounds, and the one after it is being written
+            s.wait("the one after is being written", || {
+                s.device
+                    .received()
+                    .first()
+                    .is_some_and(|got| got.len() > heard[0].len())
+            });
+            assert_eq!(s.player.current(), Some(0), "the first still sounds");
+            s.add(&late.iter().collect::<Vec<_>>());
+            s.wait("the Fila ends", || s.player.state() == State::Stopped);
+            let got = s.device.received().concat();
+            let times = |song: &Vec<u8>| got.windows(song.len()).step_by(4).filter(|it| it == song).count();
+            let whole: Vec<usize> = heard.iter().chain(&late_heard).map(times).collect();
+            assert_eq!(whole, [1; 15], "round {round}: each once");
+        });
+    }
+}
+
+#[test]
+fn songs_added_with_the_shuffle_on_in_the_shared_mode_all_play_in_that_round() {
+    for round in 0..4 {
+        scene(None, Device::new(), None, |s| {
+            let (paths, _) = songs(s, 3);
+            let (late, _) = songs_of(s, 12, 3000);
+            s.add(&paths.iter().collect::<Vec<_>>());
+            s.player.set_shuffle(true);
+            s.player.play();
+            s.wait("it sounds", || s.shared.frames() > 0);
+            // the pipeline has the next one already, and nobody was told
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(s.player.current(), Some(0), "the first still sounds");
+            s.add(&late.iter().collect::<Vec<_>>());
+            s.wait("the Fila ends", || s.player.state() == State::Stopped);
+            let mut told = currents(s);
+            told.dedup();
+            told.pop();
+            told.sort();
+            assert_eq!(told, (0..15).collect::<Vec<_>>(), "round {round}: each once");
+        });
+    }
+}
+
+/// What the pipeline or the device has already when the shuffle is turned on is the next one, and nothing is left behind.
+#[test]
+fn the_shuffle_turned_on_in_the_last_moments_of_a_song_leaves_none_out_of_the_round() {
+    for round in 0..3 {
+        scene(None, Device::new(), None, |s| {
+            let (paths, heard) = songs(s, 8);
+            s.add(&paths.iter().collect::<Vec<_>>());
+            s.player.play();
+            s.wait("it sounds", || s.shared.frames() > 0);
+            // the pipeline has the next one already, and nobody was told
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(s.player.current(), Some(0), "the first still sounds");
+            s.player.set_shuffle(true);
+            s.wait("the Fila ends", || s.player.state() == State::Stopped);
+            let mut told = currents(s);
+            told.dedup();
+            told.pop();
+            assert_eq!(told[..2], [0, 1], "round {round}: the one it had");
+            told.sort();
+            assert_eq!(told, (0..8).collect::<Vec<_>>(), "round {round}: each once");
+            let all: usize = heard.iter().map(|song| song.len() / 4).sum();
+            assert_eq!(
+                s.shared.frames(),
+                all,
+                "round {round}: nothing twice, cut or added"
+            );
+        });
+    }
+    let mut device = Device::new().slow();
+    device.holds = 22_050;
+    scene(Some("test_file"), device, None, |s| {
+        let (paths, heard) = songs(s, 8);
+        s.add(&paths.iter().collect::<Vec<_>>());
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the one after is being written", || {
+            let received = s.device.received();
+            received.first().is_some_and(|got| got.len() > heard[0].len())
+        });
+        assert_eq!(s.player.current(), Some(0), "the first still sounds");
+        s.player.set_shuffle(true);
+        s.wait("the Fila ends", || s.player.state() == State::Stopped);
+        let mut told = currents(s);
+        told.dedup();
+        told.pop();
+        told.sort();
+        assert_eq!(told, (0..8).collect::<Vec<_>>(), "on the device: each once");
+    });
+}
+
+/// Songs the device takes and songs it does not, of the library, in the drawn order: the ones it takes, by their number,
+/// as they reached it once the answer is to skip the others. `next` asks for each next one instead of waiting for it.
+fn skipped_in_the_drawn_order(repeat: bool, next: bool) {
+    for round in 0..6 {
+        scene(Some("test_file"), Device::new().slow(), None, |s| {
+            let (good, heard) = songs_of(s, 6, 6000);
+            let bad: Vec<PathBuf> = (0..4)
+                .map(|at| pcm(s, &format!("bad{at}.wav"), 96000, 2, 16))
+                .collect();
+            let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+            let mixed: Vec<&PathBuf> = vec![
+                &good[0], &bad[0], &good[1], &bad[1], &good[2], &good[3], &bad[2], &good[4], &bad[3],
+                &good[5],
+            ];
+            s.player.append(of_the_library(&mixed));
+            s.turn_on_and_confirm();
+            s.player.set_shuffle(true);
+            if repeat {
+                s.player.set_repeat(Repeat::Queue);
+            }
+            s.player.play();
+            s.wait("the question", || s.player.question().is_some());
+            s.player.answer_refused(OnRefusal::Skip);
+            if next {
+                let mut at = s.player.current();
+                while s.player.state() != State::Stopped {
+                    s.wait("another plays", || {
+                        s.player.state() == State::Stopped
+                            || s.player.current() != at && s.player.signal() != Signal::Off
+                    });
+                    at = s.player.current();
+                    if s.player.state() != State::Stopped {
+                        s.player.next();
+                    }
+                }
+                let taken: Vec<usize> = (0..mixed.len()).filter(|at| good.contains(mixed[*at])).collect();
+                let mut told: Vec<usize> = currents(s).into_iter().filter(|at| taken.contains(at)).collect();
+                told.dedup();
+                told.pop();
+                told.sort();
+                assert_eq!(told, taken, "round {round}: each once");
+                return;
+            }
+            if repeat {
+                s.wait("three rounds", || {
+                    let seen = s.device.seen.lock().unwrap();
+                    let got: usize = seen.received.iter().map(Vec::len).sum();
+                    got > 18 * heard[0].len() || s.saw(|e| matches!(e, Event::Ended))
+                });
+                assert!(
+                    !s.saw(|e| matches!(e, Event::Ended)),
+                    "round {round}: it goes round"
+                );
+                s.player.stop();
+            } else {
+                s.wait("the Fila ends", || s.saw(|e| matches!(e, Event::Ended)));
+            }
+            let mut got = s.device.received().concat();
+            got.truncate(got.len() / heard[0].len() * heard[0].len());
+            let played = songs_in(&got, &heard);
+            let mut once = played[..6].to_vec();
+            once.sort();
+            assert_eq!(
+                once,
+                [0, 1, 2, 3, 4, 5],
+                "round {round}: each once, in {played:?}"
+            );
+            assert_eq!(played.len() > 6, repeat, "round {round}: {played:?}");
+            for (at, song) in played.iter().enumerate().skip(6) {
+                assert_eq!(
+                    *song,
+                    played[at - 6],
+                    "round {round}: the same order again, in {played:?}"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn with_the_shuffle_on_skipping_the_refused_plays_each_other_one_once() {
+    skipped_in_the_drawn_order(false, false);
+}
+
+#[test]
+fn with_the_shuffle_and_the_repeat_on_skipping_the_refused_goes_round_in_the_drawn_order() {
+    skipped_in_the_drawn_order(true, false);
+}
+
+#[test]
+fn with_the_shuffle_on_asking_for_the_next_skips_the_refused_in_the_drawn_order() {
+    skipped_in_the_drawn_order(false, true);
+}
+
+/// Too late to follow with no gap: all of the last one is written, and it still sounds.
+#[test]
+fn a_song_added_too_late_plays_all_the_same_after_a_gap() {
+    let mut device = Device::new().slow();
+    device.holds = 22_050;
+    scene(Some("test_file"), device, None, |s| {
+        let (paths, heard) = songs(s, 2);
+        s.add(&[&paths[0]]);
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("all of it is written", || {
+            s.device.received().first() == Some(&heard[0])
+        });
+        assert_eq!(s.player.state(), State::Playing, "it still sounds");
+        s.add(&[&paths[1]]);
+        s.wait("the Fila ends", || s.player.state() == State::Stopped);
+        assert!(s.device.received() == heard, "each whole, once");
+    });
+}
+
+#[test]
+fn a_song_of_the_library_added_in_the_shared_mode_follows_with_no_gap() {
+    scene(None, Device::new(), None, |s| {
+        let (paths, heard) = songs(s, 2);
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        s.player.append(of_the_library(&[&paths[0]]));
+        s.player.play();
+        s.wait("it sounds", || s.shared.frames() > 0);
+        s.player.append(of_the_library(&[&paths[1]]));
+        s.wait("the Fila ends", || s.player.state() == State::Stopped);
+        let made: Vec<i16> = heard
+            .iter()
+            .flat_map(|song| song.chunks(4))
+            .map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
+            .collect();
+        let got = s.shared.left();
+        assert_eq!(got.len(), made.len(), "no more and no less than both");
+        assert!(got == made, "one after the other");
+        assert_eq!(s.device.openings(), 0);
+    });
+}
+
+/// "Previous" goes to the song before in the Fila that has its turn: past the refused ones when they are skipped, and to
+/// them when they are played in the shared mode.
+#[test]
+fn previous_goes_past_the_refused_songs_that_are_skipped_and_only_those() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let paths = ["a.wav", "b.wav"].map(|name| s.tone(name, 44100, 20, 2000).0);
+        let bad = ["w.wav", "x.wav", "y.wav"].map(|name| pcm(s, name, 96000, 2, 16));
+        // refused, a, refused, refused, b
+        s.add(&[&bad[0], &paths[0], &bad[1], &bad[2], &paths[1]]);
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the question", || s.player.question().is_some());
+        s.player.answer_refused(OnRefusal::Skip);
+        let plays = |what: &str, at: usize, openings: usize| {
+            s.wait(what, || {
+                let sounds = s.device.received().last().is_some_and(|r| r.len() > 4000);
+                s.device.openings() == openings && sounds
+            });
+            assert_eq!(s.player.current(), Some(at), "{what}");
+        };
+        plays("a plays", 1, 1);
+        s.player.next();
+        plays("b plays", 4, 2);
+        s.player.previous();
+        plays("a plays again, over the two between", 1, 3);
+        // with only refused ones before it, it is as the first of the Fila: it starts again
+        s.player.previous();
+        plays("a starts again", 1, 4);
+        assert_eq!(s.shared.frames(), 0, "nothing went through the mixing");
+    });
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let (a, b) = (
+            s.tone("a.wav", 44100, 20, 2000).0,
+            s.tone("b.wav", 44100, 20, 2000).0,
+        );
+        let bad = pcm(s, "x.wav", 96000, 2, 16);
+        s.add(&[&bad, &a, &b]);
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the question", || s.player.question().is_some());
+        s.player.answer_refused(OnRefusal::Shared);
+        s.wait("it goes through the mixing", || s.shared.frames() > 0);
+        s.player.play_index(1);
+        s.wait("a plays", || {
+            s.device.received().last().is_some_and(|r| r.len() > 4000)
+        });
+        s.player.previous();
+        assert_eq!(
+            s.player.current(),
+            Some(0),
+            "the refused one plays in the shared mode"
+        );
+    });
+}
+
+#[test]
+fn a_refused_song_in_the_middle_of_an_album_does_not_close_the_device() {
+    scene(Some("test_file"), Device::new().slow(), None, |s| {
+        let (paths, heard) = songs(s, 3);
+        let bad = [pcm(s, "bad.wav", 96000, 2, 16), pcm(s, "worse.wav", 96000, 2, 16)];
+        let _opener = Opener::new(&s.player, &s.dir.path().join("cache"), |_| {});
+        // the answer is given once, before
+        s.player.append(of_the_library(&[
+            &bad[0], &paths[0], &paths[1], &bad[1], &paths[2],
+        ]));
+        s.turn_on_and_confirm();
+        s.player.play();
+        s.wait("the question", || s.player.question().is_some());
+        s.player.answer_refused(OnRefusal::Skip);
+        s.wait("the first plays", || {
+            s.player.current() == Some(1) && !s.device.received().concat().is_empty()
+        });
+        let from = s.device.openings() - 1;
+        assert_one_stream(
+            s,
+            from,
+            &heard.iter().collect::<Vec<_>>(),
+            "over one that is refused",
+        );
+    });
+}
+
+/// The question is on the screen, and the person paused: the answer moves the Fila and nothing sounds.
+#[test]
+fn skipping_after_a_pause_at_the_question_leaves_the_next_song_paused_at_its_beginning() {
+    for repeat in [Repeat::Off, Repeat::Queue] {
+        scene(Some("test_file"), Device::new().slow(), None, |s| {
+            let (paths, heard) = songs(s, 2);
+            let bad = [pcm(s, "bad.wav", 96000, 2, 16), pcm(s, "worse.wav", 96000, 2, 16)];
+            s.add(&[&paths[0], &bad[0], &bad[1], &paths[1]]);
+            s.player.set_repeat(repeat);
+            s.turn_on_and_confirm();
+            s.player.play_index(1);
+            s.wait("the question", || s.player.question().is_some());
+            let before = s.device.received().concat().len();
+            s.player.pause();
+            s.player.answer_refused(OnRefusal::Skip);
+            pump(&s.context, 400);
+            assert_eq!((s.player.state(), s.player.current()), (State::Paused, Some(3)));
+            assert_eq!(s.player.position(), Some(0));
+            assert_eq!(s.device.received().concat().len(), before, "nothing sounds");
+            assert_eq!(s.shared.frames(), 0);
+            s.player.play();
+            s.wait("it plays from its beginning", || {
+                s.device.received().concat().len() >= before + heard[1].len()
+            });
+            assert!(s.device.received().concat()[before..].starts_with(&heard[1]));
+        });
+    }
+}
+
+#[test]
+fn skipping_after_a_pause_with_the_refused_song_the_last_one_ends_the_fila_or_goes_round() {
+    for repeat in [Repeat::Off, Repeat::Queue] {
+        scene(Some("test_file"), Device::new().slow(), None, |s| {
+            let (paths, _) = songs(s, 1);
+            let bad = pcm(s, "bad.wav", 96000, 2, 16);
+            s.add(&[&paths[0], &bad]);
+            s.player.set_repeat(repeat);
+            s.turn_on_and_confirm();
+            s.player.play_index(1);
+            s.wait("the question", || s.player.question().is_some());
+            s.player.pause();
+            s.player.answer_refused(OnRefusal::Skip);
+            pump(&s.context, 400);
+            let there = match repeat {
+                Repeat::Off => State::Stopped,
+                _ => State::Paused,
+            };
+            assert_eq!((s.player.state(), s.player.current()), (there, Some(0)));
+            assert!(s.device.received().concat().is_empty(), "nothing sounds");
+        });
+    }
 }

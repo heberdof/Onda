@@ -20,17 +20,6 @@ use widgets::*;
 /// The biggest side, in pixels, of a cover in a row: it is drawn with 40 points.
 const ROW_COVER: i32 = 80;
 
-fn rows(ui: &Ui) -> Vec<gtk::Widget> {
-    let mut found = all_widgets(&ui.window);
-    found.retain(|widget| {
-        widget.is::<gtk::ListBoxRow>()
-            && widget
-                .first_child()
-                .is_some_and(|line| line.has_css_class("faixa"))
-    });
-    found
-}
-
 fn cover_of(row: &gtk::Widget) -> Option<gdk::Paintable> {
     let mut found = Vec::new();
     walk(row, &mut found);
@@ -40,8 +29,17 @@ fn cover_of(row: &gtk::Widget) -> Option<gdk::Paintable> {
     })
 }
 
-/// Opens `folder` over an empty Fila and waits for `done`. The Fila was told to draw once a turn at most: a turn
-/// is a tenth of a second, and before the first the Fila was emptied and filled.
+/// The pictures of the cover where it is large: whole, not the small one of the rows.
+fn large_covers(ui: &Ui) -> Vec<gdk::Paintable> {
+    let images = all_widgets(&ui.window).into_iter();
+    let shown = images.filter_map(|widget| widget.downcast_ref::<gtk::Image>()?.paintable());
+    shown
+        .filter(|picture| picture.intrinsic_width() == 1400)
+        .collect()
+}
+
+/// Opens `folder` over an empty Fila and waits for `done`. In one pass of the main loop the Fila is told to draw
+/// twice at most (the files read, and the files that failed), however fast or slow the machine is.
 fn open(ui: &Ui, folder: &Path, what: &str, done: impl Fn(&Player) -> bool) {
     let told = Rc::new(Cell::new(0));
     ui.player.clear();
@@ -51,16 +49,16 @@ fn open(ui: &Ui, folder: &Path, what: &str, done: impl Fn(&Player) -> bool) {
             count.set(count.get() + 1);
         }
     });
-    let start = std::time::Instant::now();
     ui.open_paths(&[folder.to_owned()], false);
-    wait(&glib::MainContext::default(), 240, what, || done(&ui.player));
-    // the files read and the files that failed are told each once a turn
-    let most = 2 * (start.elapsed().as_millis() / 100) + 3;
-    assert!(
-        told.get() <= most,
-        "{what}: told {} times, {most} at most",
-        told.get()
-    );
+    wait_opened(ui);
+    let (start, mut most) = (std::time::Instant::now(), 0);
+    while !done(&ui.player) {
+        assert!(start.elapsed().as_secs() < 240, "timed out waiting for: {what}");
+        told.set(0);
+        glib::MainContext::default().iteration(true);
+        most = most.max(told.get());
+    }
+    assert!(most <= 2, "{what}: told {most} times in one pass");
 }
 
 #[test]
@@ -95,8 +93,13 @@ fn a_big_folder_is_drawn_once_a_turn_and_its_rows_share_one_small_cover() {
         player.tracks().iter().all(|track| track.read)
     });
 
-    let before = rows(&ui);
-    assert_eq!(before.len(), songs);
+    let before = fila_lines(&ui.window);
+    assert_eq!(fila_length(&ui.window), songs);
+    let made = before.len();
+    assert!(
+        (2..=300).contains(&made),
+        "only the rows near the screen are made: {made}"
+    );
     let first = cover_of(&before[0]).expect("the row shows the cover");
     let size = (first.intrinsic_width(), first.intrinsic_height());
     assert_eq!(
@@ -109,11 +112,23 @@ fn a_big_folder_is_drawn_once_a_turn_and_its_rows_share_one_small_cover() {
         "one picture for all"
     );
 
-    // a song that changes has its row made again, and only its row
+    let large = large_covers(&ui);
+    assert!(
+        large.len() >= 3,
+        "in the bar, over the Fila and in the page of what plays"
+    );
+    assert!(
+        large.iter().all(|picture| *picture == large[0]),
+        "the cover is opened once"
+    );
+
+    // a song that changes has its row made again, and only its row; the cover is not opened again
     player.update(player.tracks()[1].id, |track| track.title = "Outra".into());
-    let after = rows(&ui);
-    let changed: Vec<_> = (0..songs).filter(|&at| before[at] != after[at]).collect();
-    assert_eq!((after.len(), changed), (songs, vec![1]));
+    let after = fila_lines(&ui.window);
+    let changed: Vec<_> = (0..made).filter(|&at| before[at] != after[at]).collect();
+    assert_eq!((after.len(), changed), (made, vec![1]));
+    assert_eq!(fila_length(&ui.window), songs);
+    assert_eq!(large_covers(&ui), large);
 
     // files that cannot be read, each told why
     let broken = path_in(&dir, "vazios");

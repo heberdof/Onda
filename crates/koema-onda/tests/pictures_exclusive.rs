@@ -442,8 +442,14 @@ fn the_exclusive_mode_is_drawn_in_its_states() {
         assert_eq!(on.signal().name(), koema_onda::i18n::gettext("Bit a bit"));
         on.stop();
     };
-    states(&Look::new(true), "onda-e2-01-botao-tres-estados-escuro.png");
-    states(&Look::new(false), "onda-e2-01-botao-tres-estados-claro.png");
+    states(
+        &Look::new(true),
+        "modo-exclusivo-01-botao-tres-estados-escuro.png",
+    );
+    states(
+        &Look::new(false),
+        "modo-exclusivo-01-botao-tres-estados-claro.png",
+    );
 
     // ---- 02: "Direto", and DSD natively and as DoP ----
     {
@@ -465,7 +471,7 @@ fn the_exclusive_mode_is_drawn_in_its_states() {
                 ("DSD em um aparelho que recebe DSD", &b),
                 ("DSD em um aparelho que recebe DoP", &c),
             ],
-            &out.join("onda-e2-02-direto-e-dsd-escuro.png"),
+            &out.join("modo-exclusivo-02-direto-e-dsd-escuro.png"),
         );
         for p in [direct, native, dop] {
             p.stop();
@@ -497,7 +503,7 @@ fn the_exclusive_mode_is_drawn_in_its_states() {
         shoot(
             &warning.window,
             &context,
-            &out.join(format!("onda-e2-03-aviso-do-volume-{name}.png")),
+            &out.join(format!("modo-exclusivo-03-aviso-do-volume-{name}.png")),
         );
         warning.go.emit_clicked();
         wait(&context, 20, "the Sinal shows", || {
@@ -530,7 +536,7 @@ fn the_exclusive_mode_is_drawn_in_its_states() {
         shoot(
             &ui.window,
             &context,
-            &out.join(format!("onda-e2-04-sem-volume-{name}.png")),
+            &out.join(format!("modo-exclusivo-04-sem-volume-{name}.png")),
         );
         player.stop();
         ui.window.destroy();
@@ -594,7 +600,7 @@ fn the_exclusive_mode_is_drawn_in_its_states() {
         shoot(
             &ui.window,
             &context,
-            &out.join(format!("onda-e2-05-faixa-recusada-na-fila-{name}.png")),
+            &out.join(format!("modo-exclusivo-05-faixa-recusada-na-fila-{name}.png")),
         );
         player.stop();
         ui.window.destroy();
@@ -636,7 +642,7 @@ fn the_exclusive_mode_is_drawn_in_its_states() {
         shoot(
             &ui.window,
             &context,
-            &out.join("onda-e2-06-aparelho-ocupado-escuro.png"),
+            &out.join("modo-exclusivo-06-aparelho-ocupado-escuro.png"),
         );
         ui.window.destroy();
         pump(&context, 200);
@@ -661,7 +667,7 @@ fn the_exclusive_mode_is_drawn_in_its_states() {
             &context,
             &Look::new(true),
             &[(&words[0], &a), (&words[1], &b), (&words[2], &c)],
-            &out.join(format!("onda-e2-07-botao-tres-estados-{name}.png")),
+            &out.join(format!("modo-exclusivo-07-botao-tres-estados-{name}.png")),
         );
         on.stop();
         let player = exclusive_player(w, &context, &device_24, false, &[(&plain, "WAV")], false);
@@ -677,7 +683,7 @@ fn the_exclusive_mode_is_drawn_in_its_states() {
         shoot(
             &warning.window,
             &context,
-            &out.join(format!("onda-e2-08-aviso-do-volume-{name}.png")),
+            &out.join(format!("modo-exclusivo-08-aviso-do-volume-{name}.png")),
         );
         warning.cancel.emit_clicked();
         ui.window.destroy();

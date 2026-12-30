@@ -38,6 +38,7 @@
 .koema-onda .sidebar-pages row { min-height: 28px; }
 .koema-onda .sidebar-pages row image { margin-right: 8px; }
 .koema-onda .sidebar.narrow { padding: 12px 4px 8px; }
+.koema-onda .sidebar.narrow .marca { padding: 0 0 8px; }
 .koema-onda .sidebar.narrow .sidebar-pages row { padding: 3px 0; }
 .koema-onda .sidebar.narrow .sidebar-pages row image { margin-right: 0; }
 .koema-onda .sidebar.camada.narrow { min-width: 0; }
@@ -196,6 +197,7 @@
 .koema-onda .faixa-titulo { font-weight: 600; }
 .koema-onda .faixa-info { color: @koema_dimmed; font-size: 13px; }
 .koema-onda .faixa-recusada .faixa-titulo { color: @koema_dimmed; }
+.koema-onda .faixa-ausente { opacity: 0.55; }
 .koema-onda .aviso-faixa { color: @koema_text; font-size: 12px; font-weight: 600; }
 .koema-onda .aviso-faixa-icone { color: #C07A45; }
 .koema-onda.escuro .aviso-faixa-icone { color: #E8B55A; }
@@ -208,7 +210,6 @@
   color: @koema_dimmed;
 }
 .koema-onda .faixa-lista { background: none; }
-.koema-onda listview, .koema-onda listview > row { background: none; }
 
 /* Reproduzindo agora: the window's sky, at its brightest, the words in the large title of KoemaOS
  * (Inter Display, 40 and 20) */
@@ -222,9 +223,18 @@
 }
 .koema-onda .agora-palavras.entrando { opacity: 0; filter: blur(8px); transform: translateY(8px); transition: none; }
 .koema-onda .agora-capa.entrando { opacity: 0; transition: none; }
-.koema-onda .letra-linha { font-size: 24px; font-weight: 600; color: alpha(@koema_text, 0.45); }
-.koema-onda .letra-atual { color: @koema_text; font-size: 28px; }
-.koema-onda .letra-atual-marca { min-width: 4px; border-radius: 2px; background: @koema_accent; }
+/* with the lyrics the words beside the cover give way to them */
+.koema-onda .com-letra .agora-titulo { font-size: 28px; }
+.koema-onda .com-letra .agora-artista { font-size: 18px; }
+.koema-onda .letra { background: none; }
+.koema-onda .letra row { padding: 6px 12px; border-radius: 8px; background: none; min-height: 0; }
+.koema-onda .letra row:focus:focus-visible { outline: 2px solid @koema_accent; outline-offset: -2px; }
+.koema-onda .letra-linha { font-size: 24px; font-weight: 600; color: mix(@koema_dimmed, @koema_text, 0.45); transition: color 333ms cubic-bezier(0, 0, 0, 1); }
+.koema-onda .letra-parada { font-size: 20px; color: @koema_text; }
+.koema-onda .letra-linha.letra-atual { color: @koema_text; font-size: 28px; }
+.koema-onda .letra row.letra-pausa { padding: 0; min-height: 24px; }
+.koema-onda .letra-marca { min-width: 4px; border-radius: 2px; }
+.koema-onda .letra-atual .letra-marca { background: @koema_accent; }
 .koema-onda .agora-capa { box-shadow: 0 16px 40px rgba(11, 30, 54, 0.40); border-radius: 12px; }
 
 /* the third state of the button of the modo exclusivo (asked: dashed, not filled) */
@@ -269,6 +279,7 @@
 .koema-onda *:focus:focus-visible:not(check):not(radio) { outline: 2px solid @koema_accent; outline-offset: 2px; }
 /* the list and the cards cut what is drawn outside these: their ring goes inside */
 .koema-onda .faixa-lista row:focus:focus-visible,
+.koema-onda gridview > child:focus:focus-visible,
 .koema-onda checkbutton.linha-config:focus:focus-visible { outline-offset: -2px; }
 
 /* a button that is off for a reason says so to the pointer; it looks off as a whole */
@@ -282,7 +293,10 @@
   background: alpha(#C07A45, 0.14);
 }
 .koema-onda.escuro .mensagem { border-color: #E8B55A; background: alpha(#E8B55A, 0.14); }
+/* what was done, and nothing wrong with it */
+.koema-onda .mensagem.calma { border-color: alpha(@koema_text, 0.2); background: alpha(@koema_text, 0.07); }
 .koema-onda .mensagem label { font-weight: 600; }
+.koema-onda .mensagem scrollbar { background: none; border: none; }
 
 .koema-onda .capa-pequena, .koema-onda .agora-capa { border-radius: 6px; }
 .koema-onda button.ctl { min-width: 36px; }
@@ -374,7 +388,7 @@
 
 /* the control bar: a floating layer, the play button lit like a small sun */
 .koema-onda .barra.barra-flutuante {
-  margin: 0 12px 12px;
+  margin: 0 12px;
   padding: 10px 16px 12px;
   border-radius: 12px;
   border: 1px solid alpha(@koema_text, 0.08);
@@ -427,6 +441,7 @@
   border: 1px solid alpha(@koema_text, 0.10);
 }
 .koema-onda button.pilula:hover { background: alpha(@koema_text, 0.12); }
+.koema-onda button.pilula:disabled { opacity: 0.55; }
 .koema-onda button.pilula-acento {
   background: @koema_accent;
   border: 1px solid @koema_accent;
@@ -437,6 +452,14 @@
 /* the rows: each with its cover; the light of the pointer goes over them */
 .koema-onda .faixa { min-height: 52px; padding: 6px 12px; }
 .koema-onda .faixa-capa { border-radius: 4px; }
+.koema-onda button.pilula:checked { background: alpha(@koema_accent, 0.24); }
+.koema-onda .albuns { background: none; }
+.koema-onda .albuns > child { padding: 4px; border-radius: 12px; }
+.koema-onda .albuns > child:hover { background: none; }
+.koema-onda .cartao-album { padding: 12px; border-radius: 12px; }
+.koema-onda .cartao-album:hover { background: alpha(@koema_text, 0.06); }
+.koema-onda .capa-album { border-radius: 8px; }
+.koema-onda .capa-album.sem-capa { background: alpha(@koema_text, 0.08); color: @koema_dimmed; }
 .koema-onda .faixa-atual { background-color: alpha(@koema_text, 0.07); }
 .koema-onda .luz { color: @koema_accent; }
 /* the sky is worked out from the window's background: its colour is the one it lies on */

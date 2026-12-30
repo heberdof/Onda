@@ -304,6 +304,7 @@ fn the_new_bar_is_drawn_in_its_states() {
         ui.window.present();
         pump(&context, 500);
         ui.open_paths(&[clip.clone()], true);
+        wait_opened(&ui);
         wait(&context, 40, "the video is on its page with a frame", || {
             pump(&context, 50);
             ui.current_page() == Page::Video

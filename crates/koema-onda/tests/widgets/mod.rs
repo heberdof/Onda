@@ -25,6 +25,65 @@ pub fn all_widgets(window: &gtk::ApplicationWindow) -> Vec<gtk::Widget> {
     all
 }
 
+/// The list of the Fila, or that of the library.
+pub fn list_of(window: &gtk::ApplicationWindow, library: bool) -> gtk::ListView {
+    all_widgets(window)
+        .into_iter()
+        .find(|widget| widget.has_css_class("faixa-lista") && widget.has_css_class("biblioteca") == library)
+        .and_downcast()
+        .expect("the list")
+}
+
+/// What is in the rows of a list that are made, in their order: those near the screen.
+pub fn lines_in(list: &gtk::ListView) -> Vec<gtk::Widget> {
+    let mut found = Vec::new();
+    walk(list.upcast_ref(), &mut found);
+    found.retain(|widget| widget.has_css_class("faixa"));
+    found
+}
+
+/// What scrolls a list.
+pub fn card_of(list: &gtk::ListView) -> gtk::ScrolledWindow {
+    let card = list.ancestor(gtk::ScrolledWindow::static_type());
+    card.and_downcast().expect("the list scrolls")
+}
+
+/// The rows of a list that are on the screen. The toolkit keeps some that are not, as the one the keyboard was on.
+pub fn on_screen(list: &gtk::ListView) -> Vec<gtk::Widget> {
+    let card = card_of(list);
+    let mut lines = lines_in(list);
+    lines.retain(|line| {
+        let bounds = line.compute_bounds(&card).unwrap();
+        line.is_mapped() && bounds.y() + bounds.height() > 0.0 && bounds.y() < card.height() as f32
+    });
+    lines
+}
+
+/// Waits until the window drew what was just done: rows take their places in a frame, and a private display may take
+/// a second to ask for one.
+pub fn drawn(window: &gtk::ApplicationWindow, context: &glib::MainContext) {
+    let clock = window.frame_clock().expect("the window is shown");
+    let frame = clock.frame_counter();
+    window.queue_draw();
+    wait(context, 20, "the window draws", || {
+        clock.frame_counter() >= frame + 2
+    });
+}
+
+pub fn fila_lines(window: &gtk::ApplicationWindow) -> Vec<gtk::Widget> {
+    lines_in(&list_of(window, false))
+}
+
+pub fn fila_card(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
+    card_of(&list_of(window, false))
+}
+
+/// How many rows the list of the Fila has, made or not.
+pub fn fila_length(window: &gtk::ApplicationWindow) -> usize {
+    let rows = list_of(window, false).model();
+    rows.map_or(0, |rows| rows.n_items() as usize)
+}
+
 pub fn texts_of(window: &gtk::ApplicationWindow) -> Vec<String> {
     all_widgets(window)
         .iter()
@@ -39,8 +98,8 @@ pub fn pictures_dir() -> PathBuf {
     }
 }
 
-/// Draws the window as it is now to `path`.
-pub fn shoot(window: &gtk::ApplicationWindow, context: &glib::MainContext, path: &Path) {
+/// Draws the window, or something in it, as it is now to `path`.
+pub fn shoot(window: &impl IsA<gtk::Widget>, context: &glib::MainContext, path: &Path) {
     pump(context, 700);
     wait(context, 10, "the window has a size", || {
         window.width() > 0 && window.height() > 0
@@ -103,4 +162,68 @@ pub fn player_with_songs(count: usize) -> Player {
         .collect();
     player.append(tracks);
     player
+}
+
+/// A cover drawn by the test: a gradient, a sun and waves, in the colours of `seed`.
+pub fn draw_cover(path: &Path, seed: usize) {
+    let mut surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 400, 400).unwrap();
+    let cr = gtk::cairo::Context::new(&surface).unwrap();
+    let palettes = [
+        ((0.03, 0.12, 0.25), (0.1, 0.35, 0.65), (0.92, 0.72, 0.5)),
+        ((0.45, 0.3, 0.2), (0.85, 0.6, 0.35), (0.98, 0.9, 0.7)),
+        ((0.15, 0.35, 0.3), (0.3, 0.6, 0.5), (0.95, 0.85, 0.55)),
+    ];
+    let (a, b, sun) = palettes[seed % 3];
+    let gradient = gtk::cairo::LinearGradient::new(0.0, 0.0, 400.0, 400.0);
+    gradient.add_color_stop_rgb(0.0, a.0, a.1, a.2);
+    gradient.add_color_stop_rgb(1.0, b.0, b.1, b.2);
+    cr.set_source(&gradient).unwrap();
+    cr.paint().unwrap();
+    cr.set_source_rgb(sun.0, sun.1, sun.2);
+    cr.arc(200.0, 160.0 + seed as f64 * 6.0, 70.0, 0.0, std::f64::consts::TAU);
+    cr.fill().unwrap();
+    for wave in 0..3 {
+        cr.set_source_rgba(a.0, a.1, a.2, 0.55);
+        let base = 250.0 + wave as f64 * 40.0;
+        cr.move_to(0.0, base);
+        for x in (0..=400).step_by(20) {
+            cr.line_to(
+                x as f64,
+                base + (x as f64 / 30.0 + wave as f64 + seed as f64).sin() * 12.0,
+            );
+        }
+        cr.line_to(400.0, 400.0);
+        cr.line_to(0.0, 400.0);
+        cr.fill().unwrap();
+    }
+    drop(cr);
+    surface.flush();
+    let stride = surface.stride() as usize;
+    let bytes = glib::Bytes::from_owned(surface.data().unwrap().to_vec());
+    gtk::gdk::MemoryTexture::new(
+        400,
+        400,
+        gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+        &bytes,
+        stride,
+    )
+    .save_to_png(path)
+    .unwrap();
+}
+
+/// Goes from the songs of the library to its albums, and gives their cards.
+pub fn show_albums(ui: &koema_onda::ui::Ui) -> gtk::GridView {
+    let all = all_widgets(&ui.window);
+    // the first of the two of the choice, which comes after the menu of the order
+    let mut choice = all
+        .iter()
+        .filter_map(|widget| widget.downcast_ref::<gtk::ToggleButton>())
+        .filter(|button| button.is_mapped() && button.has_css_class("pilula"));
+    let songs = choice.clone().find(|button| button.is_active());
+    let albums = choice.find(|button| Some(*button) != songs && button.label().is_some());
+    albums.expect("the choice").emit_clicked();
+    let grid = all
+        .iter()
+        .find_map(|widget| widget.downcast_ref::<gtk::GridView>());
+    grid.unwrap().clone()
 }

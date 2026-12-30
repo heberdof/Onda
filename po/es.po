@@ -79,7 +79,7 @@ msgid "Fechar a mensagem"
 msgstr "Cerrar el mensaje"
 
 msgid "A Fila está vazia"
-msgstr "La cola está vacía"
+msgstr "La Cola está vacía"
 
 msgid "Abra arquivos de música ou uma pasta, ou solte-os aqui."
 msgstr "Abre archivos de música o una carpeta, o suéltalos aquí."
@@ -95,6 +95,24 @@ msgstr "Plegar o abrir la barra lateral"
 
 msgid "Abrir pasta"
 msgstr "Abrir carpeta"
+
+msgid "não está neste computador"
+msgstr "no está en este equipo"
+
+msgid "A lista {} não foi lida até o fim."
+msgstr "La lista {} no se leyó hasta el final."
+
+msgid "{} listas não foram lidas até o fim."
+msgstr "{} listas no se leyeron hasta el final."
+
+msgid "A lista {} não foi lida até o fim: o Onda lê até {} músicas de listas por vez."
+msgstr "La lista {} no se leyó hasta el final: Onda lee hasta {} canciones de listas cada vez."
+
+msgid "{} listas não foram lidas até o fim: o Onda lê até {} músicas de listas por vez."
+msgstr "{} listas no se leyeron hasta el final: Onda lee hasta {} canciones de listas cada vez."
+
+msgid "não tem nenhuma música"
+msgstr "no tiene ninguna canción"
 
 msgid "Abrir arquivos"
 msgstr "Abrir archivos"
@@ -186,37 +204,37 @@ msgid "o arquivo é DSD e o aparelho não o recebe nativamente nem como DoP"
 msgstr "el archivo es DSD y el dispositivo no lo recibe ni de forma nativa ni como DoP"
 
 msgid "O aparelho está em uso por outro programa, que não quis soltá-lo. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
-msgstr "Otro programa está usando el dispositivo y no quiso soltarlo. No se reprodujo nada. Desactive el modo exclusivo para reproducir por la mezcla del sistema."
+msgstr "Otro programa está usando el dispositivo y no quiso soltarlo. No se reprodujo nada. Desactiva el modo exclusivo para reproducir por la mezcla del sistema."
 
 msgid "O programa que está com o aparelho não respondeu ao pedido para soltá-lo. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
-msgstr "El programa que tiene el dispositivo no respondió a la petición de soltarlo. No se reprodujo nada. Desactive el modo exclusivo para reproducir por la mezcla del sistema."
+msgstr "El programa que tiene el dispositivo no respondió a la petición de soltarlo. No se reprodujo nada. Desactiva el modo exclusivo para reproducir por la mezcla del sistema."
 
 msgid "Não foi possível pedir o aparelho ao servidor de som. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
-msgstr "No se pudo pedir el dispositivo al servidor de sonido. No se reprodujo nada. Desactive el modo exclusivo para reproducir por la mezcla del sistema."
+msgstr "No se pudo pedir el dispositivo al servidor de sonido. No se reprodujo nada. Desactiva el modo exclusivo para reproducir por la mezcla del sistema."
 
 msgid "Não foi possível abrir o aparelho. Nada foi tocado. Desligue o modo exclusivo para tocar pela mistura do sistema."
-msgstr "No se pudo abrir el dispositivo. No se reprodujo nada. Desactive el modo exclusivo para reproducir por la mezcla del sistema."
+msgstr "No se pudo abrir el dispositivo. No se reprodujo nada. Desactiva el modo exclusivo para reproducir por la mezcla del sistema."
 
 msgid "O aparelho foi perdido. A música está em pausa: toque de novo para continuar de onde parou ou desligue o modo exclusivo."
-msgstr "Se perdió el dispositivo. La música está en pausa: reproduzca de nuevo para continuar desde donde se detuvo, o desactive el modo exclusivo."
+msgstr "Se perdió el dispositivo. La música está en pausa: reproduce de nuevo para continuar desde donde se detuvo, o desactiva el modo exclusivo."
 
 msgid "O som do modo exclusivo parou por um erro do programa. A música está em pausa: toque de novo para continuar de onde parou ou desligue o modo exclusivo."
-msgstr "El sonido del modo exclusivo se detuvo por un error del programa. La música está en pausa: reproduzca de nuevo para continuar desde donde se detuvo, o desactive el modo exclusivo."
+msgstr "El sonido del modo exclusivo se detuvo por un error del programa. La música está en pausa: reproduce de nuevo para continuar desde donde se detuvo, o desactiva el modo exclusivo."
 
 msgid "Não toca no modo exclusivo: {} ({}). A Fila segue para a próxima."
 msgstr "No se reproduce en el modo exclusivo: {} ({}). La Cola sigue con la siguiente."
 
 msgid "Outro programa pediu o aparelho e ele foi devolvido. A música está em pausa: toque de novo para continuar de onde parou."
-msgstr "Otro programa pidió el dispositivo y se devolvió. La música está en pausa: reproduzca de nuevo para continuar desde donde se detuvo."
+msgstr "Otro programa pidió el dispositivo y se devolvió. La música está en pausa: reproduce de nuevo para continuar desde donde se detuvo."
 
 msgid "Outro programa tomou o aparelho. A música está em pausa: toque de novo para continuar de onde parou."
-msgstr "Otro programa tomó el dispositivo. La música está en pausa: reproduzca de nuevo para continuar desde donde se detuvo."
+msgstr "Otro programa tomó el dispositivo. La música está en pausa: reproduce de nuevo para continuar desde donde se detuvo."
 
 msgid "Pedindo o aparelho"
 msgstr "Pidiendo el dispositivo"
 
 msgid "O aparelho ainda não é do Onda: ele é pedido quando a música toca. Escolha o modo compartilhado para voltar."
-msgstr "El dispositivo aún no es de Onda: se pide cuando suena la música. Elija el modo compartido para volver."
+msgstr "El dispositivo aún no es de Onda: se pide cuando suena la música. Elige el modo compartido para volver."
 
 msgid "No modo exclusivo o volume do Onda não vale: o nível é o do próprio aparelho."
 msgstr "En el modo exclusivo el volumen de Onda no vale: el nivel es el del propio dispositivo."
@@ -246,7 +264,7 @@ msgid "Não toca: {}. {}"
 msgstr "No se reproduce: {}. {}"
 
 msgid "Não toca: {}. {} A Fila segue para a próxima."
-msgstr "No se reproduce: {}. {} La cola sigue con la siguiente."
+msgstr "No se reproduce: {}. {} La Cola sigue con la siguiente."
 
 msgid "Detalhe técnico: {}"
 msgstr "Detalle técnico: {}"
@@ -273,7 +291,7 @@ msgid "não foi possível abrir o arquivo"
 msgstr "no se pudo abrir el archivo"
 
 msgid "A caixa de escolher arquivos não abriu. Arraste os arquivos para a janela."
-msgstr "El selector de archivos no se abrió. Arrastre los archivos a la ventana."
+msgstr "El selector de archivos no se abrió. Arrastra los archivos a la ventana."
 
 msgid "{} item não está neste computador e ficou de fora."
 msgid_plural "{} itens não estão neste computador e ficaram de fora."
@@ -364,14 +382,14 @@ msgstr "el dispositivo no dijo qué acepta"
 msgid "Faixas que o aparelho não aceita"
 msgstr "Pistas que el dispositivo no acepta"
 
-msgid "A primeira tem"
-msgstr "La primera tiene"
+msgid "Esta tem"
+msgstr "Esta tiene"
 
 msgid "O aparelho aceita"
 msgstr "El dispositivo acepta"
 
-msgid "No modo exclusivo o Onda não converte nada sozinho. As faixas estão marcadas na Fila; a primeira é esta:"
-msgstr "En el modo exclusivo Onda no convierte nada por sí solo. Las pistas están marcadas en la Cola; la primera es esta:"
+msgid "No modo exclusivo o Onda não converte nada sozinho. As faixas estão marcadas na Fila; a da vez é esta:"
+msgstr "En el modo exclusivo Onda no convierte nada por sí solo. Las pistas están marcadas en la Cola; ahora le toca a esta:"
 
 msgid "Pelo modo compartilhado, o sinal do modo exclusivo apaga em cada uma delas e o som passa pela mistura do sistema."
 msgstr "Por el modo compartido, la señal del modo exclusivo se apaga en cada una de ellas y el sonido pasa por la mezcla del sistema."
@@ -487,3 +505,175 @@ msgstr "no es un archivo común"
 
 msgid "a folha põe esta música depois do fim do arquivo de som"
 msgstr "la hoja pone esta canción después del final del archivo de sonido"
+
+msgid "Ainda abrindo o que você pediu…"
+msgstr "Todavía abriendo lo que pediste…"
+
+msgid "O que você pediu demorou a abrir e entrou no fim da Fila, sem tocar."
+msgstr "Lo que pediste tardó en abrirse y entró al final de la Cola, sin reproducirse."
+
+msgid "Biblioteca"
+msgstr "Biblioteca"
+
+msgid "Biblioteca, {}."
+msgstr "Biblioteca, {}."
+
+msgid "Biblioteca vazia."
+msgstr "Biblioteca vacía."
+
+msgid "Ordenar: {}"
+msgstr "Ordenar: {}"
+
+msgid "título"
+msgstr "título"
+
+msgid "artista"
+msgstr "artista"
+
+msgid "álbum"
+msgstr "álbum"
+
+msgid "adicionadas há pouco"
+msgstr "añadidas hace poco"
+
+msgid "Adicionar à Fila"
+msgstr "Añadir a la Cola"
+
+msgid "A Fila foi trocada."
+msgstr "La Cola se ha reemplazado."
+
+msgid "Desfazer"
+msgstr "Deshacer"
+
+msgid "{} entrou no fim da Fila."
+msgstr "{} se añadió al final de la Cola."
+
+msgid "Procurando suas músicas…"
+msgstr "Buscando tu música…"
+
+msgid "Procura terminada: {}."
+msgstr "Búsqueda terminada: {}."
+
+msgid "indisponível"
+msgstr "no disponible"
+
+msgid "O arquivo não está ao alcance agora. Se está num disco, conecte-o."
+msgstr "El archivo no está accesible ahora. Si está en un disco, conéctalo."
+
+msgid "Sua biblioteca está vazia"
+msgstr "Tu biblioteca está vacía"
+
+msgid "O Onda não achou músicas nas pastas da biblioteca. Adicione outra pasta em Configurações, ou abra um arquivo."
+msgstr "Onda no encontró música en las carpetas de la biblioteca. Añade otra carpeta en Configuración, o abre un archivo."
+
+msgid "O Onda não leu “{}”"
+msgstr "Onda no ha leído «{}»"
+
+msgid "O sistema diz que a sua pasta de músicas é a sua pasta pessoal inteira, e o Onda não lê tudo o que é seu. Abra suas músicas pelos botões abaixo."
+msgstr "El sistema dice que tu carpeta de música es toda tu carpeta personal, y Onda no lee todo lo que es tuyo. Abre tu música con los botones de abajo."
+
+msgid "A biblioteca é de um Onda mais novo"
+msgstr "La biblioteca es de un Onda más nuevo"
+
+msgid "Para usá-la, atualize o Onda. Nada nela foi mudado, e abrir arquivos continua funcionando."
+msgstr "Para usarla, actualiza Onda. No se ha cambiado nada en ella, y abrir archivos sigue funcionando."
+
+msgid "A biblioteca estava danificada"
+msgstr "La biblioteca estaba dañada"
+
+msgid "O Onda a guardou à parte e monta outra quando você tentar de novo ou abrir o Onda outra vez. Suas músicas não foram alteradas."
+msgstr "Onda la ha apartado y crea otra cuando lo intentes de nuevo o vuelvas a abrir Onda. Tus canciones no se han modificado."
+
+msgid "A biblioteca não abriu"
+msgstr "La biblioteca no se abrió"
+
+msgid "Outro programa pode estar usando o arquivo, ou o disco está cheio. Abrir arquivos continua funcionando."
+msgstr "Puede que otro programa esté usando el archivo o que el disco esté lleno. Abrir archivos sigue funcionando."
+
+msgid "Tentar de novo"
+msgstr "Intentar de nuevo"
+
+msgid "A biblioteca parou de ser atualizada. O disco pode estar cheio."
+msgstr "La biblioteca ha dejado de actualizarse. Puede que el disco esté lleno."
+
+msgid "Álbuns"
+msgstr "Álbumes"
+
+msgid "Faixas"
+msgstr "Pistas"
+
+msgid "Nenhum álbum"
+msgstr "Ningún álbum"
+
+msgid "As músicas sem nome de álbum ficam em Faixas."
+msgstr "Las canciones sin nombre de álbum están en Pistas."
+
+msgid "Vários artistas"
+msgstr "Varios artistas"
+
+msgid "{} álbum"
+msgid_plural "{} álbuns"
+msgstr[0] "{} álbum"
+msgstr[1] "{} álbumes"
+
+msgid "O Onda procura músicas e vídeos nestas pastas. Ele só lê os arquivos: não muda nem apaga nenhum."
+msgstr "Onda busca música y videos en estas carpetas. Solo lee los archivos: no cambia ni borra ninguno."
+
+msgid "{} arquivo"
+msgid_plural "{} arquivos"
+msgstr[0] "{} archivo"
+msgstr[1] "{} archivos"
+
+msgid "Não encontrada agora. Se está num disco, conecte-o."
+msgstr "No se encuentra ahora. Si está en un disco, conéctalo."
+
+msgid "O Onda não conseguiu ler esta pasta."
+msgstr "Onda no pudo leer esta carpeta."
+
+msgid "O disco desta pasta não respondeu."
+msgstr "El disco de esta carpeta no respondió."
+
+msgid "O Onda não lê a pasta pessoal inteira. Escolha uma pasta dentro dela."
+msgstr "Onda no lee la carpeta personal entera. Elige una carpeta dentro de ella."
+
+msgid "Retirar"
+msgstr "Quitar"
+
+msgid "Retirar “{}” da biblioteca"
+msgstr "Quitar “{}” de la biblioteca"
+
+msgid "Adicionar pasta…"
+msgstr "Añadir carpeta…"
+
+msgid "Adicionar pasta"
+msgstr "Añadir carpeta"
+
+msgid "“{}” entrou na biblioteca."
+msgstr "“{}” se añadió a la biblioteca."
+
+msgid "“{}” saiu da biblioteca. Nenhum arquivo foi apagado."
+msgstr "“{}” salió de la biblioteca. No se borró ningún archivo."
+
+msgid "“{}” já é lida com a pasta “{}”."
+msgstr "“{}” ya se lee con la carpeta “{}”."
+
+msgid "“{}” saiu da lista, mas continua sendo lida com a pasta “{}”."
+msgstr "“{}” salió de la lista, pero se sigue leyendo con la carpeta “{}”."
+
+msgid "Nenhuma pasta. Adicione uma para o Onda encontrar suas músicas."
+msgstr "Ninguna carpeta. Añade una para que Onda encuentre tu música."
+
+msgid "A caixa de escolher pastas não abriu."
+msgstr "El selector de carpetas no se abrió."
+
+msgid "Nenhuma pasta é lida agora. Adicione uma em Configurações."
+msgstr "Ahora no se lee ninguna carpeta. Añade una en Configuración."
+
+msgid "O Onda não entendeu a lista de pastas no arquivo {}. Suas músicas continuam na biblioteca. Corrija o arquivo e abra o Onda de novo."
+msgstr "Onda no entendió la lista de carpetas del archivo {}. Tus canciones siguen en la biblioteca. Corrige el archivo y abre Onda de nuevo."
+
+msgid "O Onda não entendeu uma parte da lista de pastas no arquivo {}. As outras pastas são lidas. Até o arquivo ser corrigido, nenhuma música sai da biblioteca. Corrija o arquivo e abra o Onda de novo."
+msgstr "Onda no entendió una parte de la lista de carpetas del archivo {}. Las otras carpetas se leen. Hasta que se corrija el archivo, ninguna canción sale de la biblioteca. Corrige el archivo y abre Onda de nuevo."
+
+msgid "O Onda não conseguiu ler o arquivo {}. Ele pode estar em um disco desconectado. Suas músicas continuam na biblioteca. Quando o arquivo estiver disponível, abra o Onda de novo."
+msgstr "Onda no pudo leer el archivo {}. Puede estar en un disco desconectado. Tus canciones siguen en la biblioteca. Cuando el archivo esté disponible, abre Onda de nuevo."
